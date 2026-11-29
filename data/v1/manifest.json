@@ -1,0 +1,55 @@
+{
+  "version": "v1",
+  "created_at": "2026-11-30T00:18:35+08:00",
+  "sealed": true,
+  "parent": null,
+  "reason": "审计前的原始快照（来自 data/bars，只读保留）",
+  "source": "eastmoney:kline:klt=101",
+  "codes": {
+    "159915": {
+      "code": "159915",
+      "source": "eastmoney:kline:klt=101",
+      "secid": "0.159915",
+      "fqt": 1,
+      "requested_beg": "",
+      "requested_end": "",
+      "data_beg": "2011-12-09",
+      "data_end": "2026-11-27",
+      "rows": 3633,
+      "downloaded_at": "2026-11-30T00:18:35+08:00",
+      "sha256": "dc10982a553fea2271db39358a054e99bd5c9b5e8f81da781161f424ffe90359",
+      "file": "bars/159915.csv",
+      "note": "legacy: 审计发现 510300 缺 150 个交易日"
+    },
+    "510300": {
+      "code": "510300",
+      "source": "eastmoney:kline:klt=101",
+      "secid": "1.510300",
+      "fqt": 1,
+      "requested_beg": "",
+      "requested_end": "",
+      "data_beg": "2013-01-04",
+      "data_end": "2026-11-27",
+      "rows": 3375,
+      "downloaded_at": "2026-11-30T00:18:35+08:00",
+      "sha256": "c8ca3ef6485194c97985ddb46255e605dac15e4cd09b87ff6c73fa3816a67f81",
+      "file": "bars/510300.csv",
+      "note": "legacy: 审计发现 510300 缺 150 个交易日"
+    },
+    "510500": {
+      "code": "510500",
+      "source": "eastmoney:kline:klt=101",
+      "secid": "1.510500",
+      "fqt": 1,
+      "requested_beg": "",
+      "requested_end": "",
+      "data_beg": "2013-03-15",
+      "data_end": "2026-11-27",
+      "rows": 3328,
+      "downloaded_at": "2026-11-30T00:18:35+08:00",
+      "sha256": "93a97b647b1606f0abeb3fb059fd037b441a83bbdd9a488a534167546ad02ab4",
+      "file": "bars/510500.csv",
+      "note": "legacy: 审计发现 510300 缺 150 个交易日"
+    }
+  }
+}

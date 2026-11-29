@@ -43,12 +43,17 @@ def perf(equity: pd.Series, rf: float = 0.0) -> dict:
 
 
 def yearly(equity: pd.Series) -> pd.DataFrame:
+    """逐年收益。用**日收益连乘**，不再用 g.iloc[-1]/g.iloc[0]-1
+    （后者会把每年第一个交易日的涨跌整段抹掉，审计 M3）。"""
     eq = equity.dropna()
+    r = eq.pct_change()
     out = []
     for y, g in eq.groupby(eq.index.year):
-        r = g.iloc[-1] / g.iloc[0] - 1.0
+        rr = r.loc[g.index].dropna()
+        ret = float((1 + rr).prod() - 1.0) if len(rr) else 0.0
         dd = drawdown(g).min()
-        out.append({"year": y, "return": r, "maxdd": dd})
+        out.append({"year": y, "return": ret, "maxdd": dd,
+                    "first_day_ret": float(rr.iloc[0]) if len(rr) else np.nan})
     return pd.DataFrame(out).set_index("year")
 
 

@@ -135,8 +135,14 @@ def line_chart(path, series: dict, title: str = "", subtitle: str = "",
         if len(seg) > 1:
             d.line(seg, fill=col, width=3 * S, joint="curve")
 
-    # 图例（右上）
-    lx = W - pad_r - 200 * S
+    # 图例（右上）：先量最宽的一行文字再定位，避免长标签被画布裁掉
+    wid = max([d.textlength(str(s), font=f_leg) for s in series] + [0])
+    lx = max(pad_l + 8 * S, W - pad_r - 10 * S - (34 * S + wid))
+    if series:  # 图例垫一块白底，避免压在净值线上看不清
+        d.rounded_rectangle([lx - 12 * S, pad_t + 0 * S,
+                             lx + 34 * S + wid + 12 * S,
+                             pad_t + 16 * S + (len(series) - 1) * 24 * S + 16 * S],
+                            radius=8 * S, fill=_hex("#ffffff"))
     for i, label in enumerate(series):
         ly = pad_t + 6 * S + i * 24 * S
         d.line([(lx, ly + 8 * S), (lx + 26 * S, ly + 8 * S)], fill=_hex(PALETTE[i % len(PALETTE)]), width=4 * S)
