@@ -1,5 +1,11 @@
-﻿__pycache__/
+__pycache__/
 *.pyc
 *.log
 .venv/
-
+# 测试依赖（scripts/bootstrap_test_deps.py 下载的 wheel 解压目录，不入库）
+.pystdeps/
+.tmp_pip/
+.tmp_verify/
+# pytest 在沙箱里建不出的缓存目录（万一建出来了也别提交）
+.pytest_cache/
+pytest-cache-files-*/

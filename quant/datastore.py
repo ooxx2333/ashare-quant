@@ -353,7 +353,11 @@ def fetch_bars(code: str, beg: str = "20100101", end: str = "20500101",
         cov_beg, cov_end = str(meta["data_beg"]), str(meta["data_end"])
         want_beg, want_end = _norm_date(beg), _norm_date(end)
         if want_beg and want_beg < cov_beg:
-            need = True
+            # 已经为这个（或更早的）起点请求过、而源头确实只提供到 cov_beg：
+            # 不再每跑一次就重下一遍（否则 downloaded_at 每次都变，git 永远脏）
+            asked = _norm_date(str(meta.get("requested_beg") or ""))  # meta 里存的是 20100101
+            if not asked or want_beg < asked:
+                need = True
         if want_end and want_end >= "2050-01-01":
             # end 传 2050 表示「要最新的」：缓存落后超过 7 天就补齐
             need = need or cov_end < str((pd.Timestamp.today() - pd.Timedelta(days=7)).date())

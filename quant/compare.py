@@ -37,6 +37,21 @@ def trim(panel, start, end):
                        meta=getattr(panel, "meta", {}))
 
 
+def own(panel, code: str):
+    """切出单标的，并把面板裁剪到该标的真正有行情的区间（去掉上市前的空行）。
+
+    为什么必须裁：多标的面板取的是所有标的日期的并集，510300 在它上市前有 109 行、
+    510500 有 304 行全是 NaN。这些空行会让 `walk_forward` 的「预热够不够 250 天」
+    检查被空行凑满，于是把第一折提前到标的还没有数据、更谈不上预热的年份。
+    裁掉之后，「预热必须是真实成交日」才成立。
+    """
+    sub = single(panel, code)
+    s = sub.close[code].dropna()
+    if not len(s):
+        return sub
+    return trim(sub, s.index[0], s.index[-1])
+
+
 def buy_hold(panel, costs, capital: float = 1_000_000.0):
     """在给定面板上做买入持有（同一套成本、整手、T+1、成交量约束）。"""
     return engine.run(panel, strategies.buy_hold(panel), costs=costs, capital=capital)
@@ -71,8 +86,13 @@ class Comparison:
         return None if a is None or b is None else a - b
 
     def as_row(self, name: str = "") -> dict:
+        start, end = self.window
         return {
             "标的": name or self.code, "策略": self.label,
+            "窗口起": start.date() if start is not None else None,
+            "窗口止": end.date() if end is not None else None,
+            "交易日数": self.strat.get("交易日数"),
+            "初始资金": self.capital,
             "样本外年化": self.strat.get("年化收益"),
             "同窗口基准年化": self.bench_window.get("年化收益"),
             "超额年化": self.excess_ann,
@@ -99,7 +119,7 @@ def compare(panel, code: str, label: str, oos_equity: pd.Series,
     costs, capital : 与策略完全相同的成本与初始资金
     trades      : 可选，样本外逐笔成交（用来算换手率）；不传则换手为空
     """
-    sub = single(panel, code)
+    sub = own(panel, code)
     eq_s = oos_equity.dropna()
     ver = str(getattr(panel, "version", "") or "")
     if not len(eq_s):
@@ -109,7 +129,7 @@ def compare(panel, code: str, label: str, oos_equity: pd.Series,
     # 同窗口基准：同一份数据、同一资金、同一成本、同一有效交易日
     win = trim(sub, start, end)
     b_win = buy_hold(win, costs, capital)
-    # 全样本基准：用于说明「不同窗口会差多少」，只作参考，不用于比较
+    # 全样本基准：该标的自身全部历史（已去掉上市前空行），只作参考，不用于比较
     b_full = buy_hold(sub, costs, capital)
 
     return Comparison(

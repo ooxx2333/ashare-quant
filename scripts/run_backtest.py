@@ -83,15 +83,20 @@ def main():
     results = {}
     oos_by_strat = {}
     bench_win = {}          # 每个标的「同窗口」基准净值（与策略同窗口同成本）
+    win_rows = []           # 每个标的的比较窗口（起止/交易日数/资金/成本/数据版本）
     for code, label in ASSETS:
         if code not in panel.close.columns:
             continue
-        sub = compare.single(panel, code)
+        # 裁掉该标的上市前的空行：预热必须是真实成交日，不能用空行凑数
+        sub = compare.own(panel, code)
+        dropped = int((panel.close.index < sub.close.index[0]).sum())
         bench = engine.run(sub, strategies.buy_hold(sub), costs=costs, capital=args.capital)
         bm = metrics.summarize(bench.equity, bench.trades)
         results[(code, "buy_hold")] = {"label": "买入持有", "is": bm, "oos": bm,
                                        "oos_eq": norm(bench.equity), "folds": None}
-        print(f"\n== {label} {code} ==  买入持有（全样本）年化 {bm['年化收益']:.1%} "
+        print(f"\n== {label} {code} ==  自身历史 {sub.close.index[0].date()} ~ "
+              f"{sub.close.index[-1].date()}（{len(sub.close)} 天，剔除上市前空行 {dropped} 个）  "
+              f"买入持有（全样本）年化 {bm['年化收益']:.1%} "
               f"夏普 {bm['夏普']:.2f} 回撤 {bm['最大回撤']:.1%}")
 
         for name, strat in strats:
@@ -109,7 +114,7 @@ def main():
                 "label": strat.desc.split("：")[0], "is": is_m, "oos": oos_m,
                 "oos_eq": norm(oos) if len(oos) else pd.Series(dtype=float),
                 "folds": wf["folds"], "best": wf["full_best"], "cmp": cmp_,
-                "stability": wf.get("stability"),
+                "stability": wf.get("stability"), "window": cmp_.window,
             }
             if len(oos):
                 oos_by_strat.setdefault(name, {})[code] = norm(oos)
@@ -133,7 +138,7 @@ def main():
         ser = align_norm(ser)
         p = os.path.join(report.OUT_DIR, f"oos_{code}.png")
         report.line_chart(p, ser, title=f"{label}（{code}）滚动样本外净值",
-                          subtitle="每年用前 3 年挑参数、只交易下一年；已扣佣金/印花税/滑点",
+                          subtitle="每年用前 3 年挑参数、只交易下一年；已扣佣金/滑点（ETF 免印花税与过户费）",
                           drawdown_panel=None)
         imgs[f"oos_{code}"] = report.b64img(p)
         print(f"  图 {p}")
@@ -164,7 +169,7 @@ def main():
         code, name = "510300", "ma_cross"
         r = results.get((code, name))
         if r and r["folds"] is not None:
-            is_eq = norm(walkforward.backtest(compare.single(panel, code), strategies.STRATEGIES[name].fn,
+            is_eq = norm(walkforward.backtest(compare.own(panel, code), strategies.STRATEGIES[name].fn,
                                               r["best"], costs, args.capital).equity)
             p = os.path.join(report.OUT_DIR, "overfit.png")
             report.line_chart(p, align_norm({"全样本最优参数（样本内）": is_eq, "滚动样本外": r["oos_eq"]}),
@@ -194,6 +199,32 @@ def main():
     cmp_df = compare.compare_table(cmps, names) if cmps else pd.DataFrame()
     if len(cmp_df):
         cmp_df = cmp_df.sort_values(["标的", "策略"]).reset_index(drop=True)
+
+    # 比较窗口核对表：每只 ETF 自身历史、剔除的空行、策略与基准共同的窗口
+    win_rows = []
+    for code, label in ASSETS:
+        if code not in panel.close.columns:
+            continue
+        rs = [r["cmp"] for (c, k), r in results.items()
+              if c == code and k != "buy_hold" and r.get("cmp") and r["cmp"].window[0] is not None]
+        if not rs:
+            continue
+        sub = compare.own(panel, code)
+        uniq = {(c.window[0], c.window[1], c.strat.get("交易日数")) for c in rs}
+        win_rows.append({
+            "标的": label, "代码": code, "数据版本": panel.version,
+            "自身数据起": sub.close.index[0].date(),
+            "自身数据止": sub.close.index[-1].date(),
+            "剔除上市前空行": int((panel.close.index < sub.close.index[0]).sum()),
+            "比较窗口起": min(c.window[0] for c in rs).date(),
+            "比较窗口止": max(c.window[1] for c in rs).date(),
+            "交易日数": rs[0].strat.get("交易日数"),
+            "初始资金": f"{args.capital / 1e4:.0f} 万",
+            "成本假设": (f"佣金{costs.commission*1e4:.2f}‱（最低{costs.min_commission:.0f}元）"
+                         f"+滑点{costs.slippage_bps}bp"),
+            "三策略窗口是否一致": "是" if len(uniq) == 1 else f"否（{len(uniq)} 种）",
+        })
+    windows_df = pd.DataFrame(win_rows)
 
     # 分年度
     yr_rows = []
@@ -231,6 +262,17 @@ def main():
                  "这不是代码写错了，这是 A股日线择时的常态。",
          "note": "本报告所有数字都扣了佣金（万2.5、最低5元）和滑点 5bp；ETF 免印花税、免过户费"
                  "（按沪深两市真实规则，不是套用股票费率）。成交按整手、一字板不可成交、T+1 处理。"},
+        {"heading": "比较窗口：谁的哪一段在跟谁比",
+         "text": "每只 ETF 的样本外起点由<strong>它自己有真实行情的那一天</strong>决定，不由多标的面板的日历决定。"
+                 "面板取的是三只 ETF 日期的并集，510300 在上市前有 109 行、510500 有 304 行是空的——"
+                 "这些空行曾经让「预热够不够 250 天」的检查被凑满，把第一折提前到标的名下还没有数据的年份。"
+                 "现在先按标的自有区间裁剪（下表「剔除上市前空行」列），再滚动，所以三只 ETF 的样本外窗口不同："
+                 "510300 从 2017 年起、510500 从 2018 年起、159915 从 2016 年起。"
+                 "同一只 ETF 的三个策略窗口必须完全一致（最后一列核对），基准在同窗口上重跑。",
+         "tables": [("比较窗口与口径", report.table_html(
+             windows_df, (), (), ("交易日数", "剔除上市前空行")))],
+         "note": "「全样本基准年化」列用的也是<em>该标的自身</em>全部历史（已剔除上市前空行），"
+                 "和旧版本「三只标的共用一条日历」的口径不同，数字会变——这不是改数据，是改归属。"},
         {"heading": "统一口径：策略 vs 同窗口基准（审计 S1 的修复）",
          "text": "「同窗口基准」= 用与策略<em>完全相同的起止日期、相同初始资金、相同成本</em>重跑的买入持有。"
                  "「超额年化」= 策略年化 − 同窗口基准年化。最后一列的全样本基准只作参考："
@@ -279,6 +321,8 @@ def main():
 
     # 同时落一份 CSV 便于核对
     summary.to_csv(os.path.join(report.OUT_DIR, "summary.csv"), index=False, encoding="utf-8-sig")
+    if len(windows_df):
+        windows_df.to_csv(os.path.join(report.OUT_DIR, "windows.csv"), index=False, encoding="utf-8-sig")
     if len(cmp_df):
         cmp_df.to_csv(os.path.join(report.OUT_DIR, "compare.csv"), index=False, encoding="utf-8-sig")
     if len(yearly_df):

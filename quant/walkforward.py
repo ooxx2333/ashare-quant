@@ -127,8 +127,10 @@ def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
         eq_full = res.equity.dropna()
         ret = eq_full.pct_change()
         ret = ret.loc[(ret.index >= te_start) & (ret.index <= te_end)]
-        if len(ret.dropna()) < 20 or ret.dropna().std() == 0:
-            continue
+        if len(ret.dropna()) < 20:
+            continue  # 该年有效交易日太少（标的不存在/停牌），这一折不成立
+        # 注意：不要因为「全年空仓、日收益全为 0」就丢掉这一折——那是策略的真实结果，
+        # 丢掉它会让样本外窗口少一整年，而且不同策略的窗口就对不齐了（纪律：同窗口才可比）。
 
         eq_fold = level * (1 + ret.fillna(0.0)).cumprod()
         m = metrics.perf(eq_fold)
