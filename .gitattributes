@@ -1,0 +1,3 @@
+# 数据文件按字节保存：换行符一律不转换，否则 Windows 上 checkout 会改成 CRLF，
+# 导致 data/v*/bars/*.csv 的 SHA256 与 manifest 里记录的不一致（版本可复现性被破坏）。
+* -text
