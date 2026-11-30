@@ -114,8 +114,11 @@ def _ensure_valid(panel) -> None:
     """
     from .datastore import panel_fingerprint, validate_panel
     done = bool(getattr(panel, "_validation_done", False))
+    ok = bool(getattr(panel, "_validation_ok", False))
     fp = panel_fingerprint(panel)
-    if done and getattr(panel, "_validation_fingerprint", None) == fp:
+    # P0-4.2 / R3：复用缓存必须同时满足「上次校验成功」+「内容没变」。
+    # 只看 done 会让「校验失败 → 捕获异常 → 再跑一次」直接溜过去。
+    if done and ok and getattr(panel, "_validation_fingerprint", None) == fp:
         return
     validate_panel(panel, raise_on_blocking=True)
 

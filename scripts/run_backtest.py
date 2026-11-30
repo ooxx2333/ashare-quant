@@ -38,6 +38,18 @@ def norm(s: pd.Series) -> pd.Series:
     return s / s.iloc[0] if len(s) else s
 
 
+def _num(v):
+    """P0-4.2 / R7：外部参数模式下没跑优化，计数是 None —— 显示成「—」而不是 0。"""
+    if v is None:
+        return "—"
+    try:
+        if pd.isna(v):
+            return "—"
+    except (TypeError, ValueError):
+        pass
+    return int(v)
+
+
 def align_norm(d: dict) -> dict:
     """把多条净值线对齐到共同区间，并在区间起点重新归一到 1.0。
     否则「从 2013 起归一但只画 2016 以后」的线会在左边凭空高出一截。"""
@@ -290,10 +302,11 @@ def main():
                 opt_rows.append({"标的": names.get(code, code), "策略": r["label"],
                                  "折年份": int(x["测试年"]),
                                  "训练期": f"{x['train_start']} ~ {x['train_end']}",
-                                 "参与组合数": int(x["total_combinations"]),
-                                 "成功组合数": int(x["successful_combinations"]),
-                                 "失败组合数": int(x["failed_combinations"]),
-                                 "跳过组合数": int(x["skipped_combinations"])})
+                                 "优化模式": x.get("optimization_mode"),
+                                 "参与组合数": _num(x["total_combinations"]),
+                                 "成功组合数": _num(x["successful_combinations"]),
+                                 "失败组合数": _num(x["failed_combinations"]),
+                                 "跳过组合数": _num(x["skipped_combinations"])})
     cont_df = pd.DataFrame(cont_rows)
     fail_df = pd.DataFrame(fail_rows)
     opt_df = pd.DataFrame(opt_rows)

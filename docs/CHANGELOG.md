@@ -5,6 +5,20 @@
 
 ## 2026-11-30
 
+### （P0-4.2）门禁不可绕过、全失败折不消失、换手年化口径对齐
+- **R3 校验失败仍开绿灯**：`validate_panel()` 先把 `_validation_done = True` 再抛异常，调用方
+  catch 掉之后第二次 `engine.run()` 凭「done + 同一指纹」直接放行。→ 只有 `blocking == []`
+  才写 `_validation_done/_validation_ok`；失败时显式置 False 并记 `_validation_failure`；
+  `_ensure_valid()` 复用缓存必须同时满足「上次成功」且「指纹一致」。
+- **R7 全失败折静默消失**：`_plan()` 里 `if params is None: continue` 让整整一年的失败在
+  汇总里一笔勾销，而且上一折参数会顺着目标权重时间轴继续管这一年。→ 失败折照样进 `plan`，
+  参数留空、该年目标权重为 0（全现金），`optimize_failures`/`optimize_summary`/折表都有记录，
+  并新增 `optimization_mode`（`optimized` / `external_params` / `optimization_failed`）。
+  外部指定参数时计数记 `None`（显示「—」），不再冒充「0 个失败」。
+- **R8 换手年化多算一天**：`turnover_ratio()` 用 `len(equity)/252`，`perf()` 用 `len(r)/252`。
+  → 统一成 `max(len(equity.dropna()) - 1, 0) / 252`；21 个交易日这种短序列以前会差 5%。
+- 测试从 65 项增到 78 项，先红后绿（红色基线 12 failed / 1 passed）。
+
 ### （P0-4.1）数据变更检测、校验指纹、折级指标与逐折优化记录
 - **R2 变更检测漏字段**：`_merge()` 只比 OHLC，历史 volume/amount 被源端修正不会开新版本；而引擎有
   成交量参与率上限，volume 一变成交股数就变。→ `HIST_FIELDS` 六字段逐字段比，价格绝对容差 1e-6、

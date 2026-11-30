@@ -114,18 +114,18 @@ def stability(folds: pd.DataFrame, grid: dict) -> pd.DataFrame:
     if folds is None or not len(folds):
         return pd.DataFrame()
     out = []
-    n = len(folds)
     for k in grid:
         if k not in folds:
             continue
-        vals = list(folds[k])
+        # 优化全失败的折没有参数（NaN），不参与"改了几次"的统计
+        vals = [v for v in folds[k].tolist() if pd.notna(v)]
         changes = sum(1 for a, b in zip(vals, vals[1:]) if a != b)
         out.append({
             "参数": k,
             "各年取值": " → ".join(str(v) for v in vals),
             "不同取值数": len(set(vals)),
             "改了几次": changes,
-            "跳变率": f"{changes / max(n - 1, 1):.0%}",
+            "跳变率": f"{changes / max(len(vals) - 1, 1):.0%}",
         })
     return pd.DataFrame(out)
 
@@ -153,6 +153,7 @@ def _plan(panel, strat, costs, capital, train_years, min_train_years,
             "测试年": y,
             "train_start": str(tr_start.date()),
             "train_end": str(tr_end.date()),
+            "optimization_mode": "optimized",
             "total_combinations": 0,
             "successful_combinations": 0,
             "failed_combinations": 0,
@@ -161,6 +162,15 @@ def _plan(panel, strat, costs, capital, train_years, min_train_years,
         if params_for_year is not None:
             params = dict(params_for_year(y))
             is_metric = float("nan")
+            # P0-4.2 / R7：外部指定参数时**没有跑优化**，计数必须是 None 而不是 0，
+            # 否则报告上「0 个失败」会被读成「优化过、没失败」。
+            record.update({
+                "optimization_mode": "external_params",
+                "total_combinations": None,
+                "successful_combinations": None,
+                "failed_combinations": None,
+                "skipped_combinations": None,
+            })
         else:
             warm = tr_start - pd.Timedelta(days=WARM_DAYS)
             pan_tr = _slice_panel(panel, warm, tr_end)
@@ -186,6 +196,14 @@ def _plan(panel, strat, costs, capital, train_years, min_train_years,
                 "exception_message": f.get("message"),
             } for f in (attrs.get("failures") or [])]
         if params is None:
+            # P0-4.2 / R7：全部组合失败的折**不许 continue 掉**——它必须出现在
+            # plan / 失败汇总 / 折表里，否则「一年没跑成」会彻底消失，
+            # 且上一折的参数会顺着目标权重时间轴一直延续进这一年。
+            record["optimization_mode"] = "optimization_failed"
+            plan.append({"year": y, "train_start": tr_start, "test_start": te_start,
+                         "test_end": te_end, "params": None, "is_metric": float("nan"),
+                         "n_failed": fails, "failures": fold_failures,
+                         "failure_record": record})
             continue
         plan.append({"year": y, "train_start": tr_start, "test_start": te_start,
                      "test_end": te_end, "params": params, "is_metric": is_metric,
@@ -234,6 +252,9 @@ def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
             sig_end = idx[i1 - 1]
         else:
             sig_end = idx[-1]
+        if p["params"] is None:
+            # 优化全失败的折：这一段保持 0 权重（全现金），绝不让上一折参数续命
+            continue
         w = strat.fn(panel, **p["params"])
         m = (idx >= sig_start) & (idx <= sig_end)
         target.loc[m, :] = w.reindex(idx[m], columns=panel.close.columns).to_numpy()
@@ -258,8 +279,12 @@ def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
             continue
         m = _fold_metrics(seg, base)          # R5：首日收益必须进指标
 
-        fails = int(p["n_failed"])
-        row = {"测试年": p["year"], **p["params"],
+        rec = p["failure_record"]
+        params = p["params"] or {}
+        # 优化全失败的折没有参数：整行参数列留空（NaN），但必须保留这一行，
+        # 否则"这一年没跑成"在折表里彻底消失。
+        row = {"测试年": p["year"], **{k: params.get(k) for k in strat.grid},
+               "优化模式": rec.get("optimization_mode"),
                "样本内夏普": round(float(p["is_metric"]), 3) if np.isfinite(p["is_metric"]) else None,
                "样本外收益": round(float(m.get("累计收益", float("nan"))), 4),
                "样本外夏普": round(float(m["夏普"]), 3) if m.get("夏普") is not None else None,
@@ -269,9 +294,9 @@ def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
                "期末现金": float(cash.loc[seg.index[-1]]),
                "起始持仓数": float(pos.loc[base_date].sum()) if base_date is not None else 0.0,
                "期末持仓数": float(pos.loc[seg.index[-1]].sum()),
-               "参与组合数": int(p["failure_record"]["total_combinations"]),
-               "成功组合数": int(p["failure_record"]["successful_combinations"]),
-               "失败组合数": fails}
+               "参与组合数": rec.get("total_combinations"),
+               "成功组合数": rec.get("successful_combinations"),
+               "失败组合数": rec.get("failed_combinations")}
         folds.append(row)
 
     if res.trades is not None and len(res.trades):

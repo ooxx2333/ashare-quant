@@ -332,3 +332,32 @@
 - `reports/continuity.csv` 90 行、81 个边界**断点 0 处**；`reports/optimize_summary.csv` 90 行，合计参与 1200 / 成功 1170 / 失败 0 / 跳过 30
 
 > 本轮同样没有改策略、加品种、接券商或真实下单；「跳过 30」是优化指标非有限值（如样本不足）的组合，现在会被明确披露而不是静默消失。
+
+## 14. P0-4.2 补充修复：门禁不可绕过、全失败折不消失、换手年化口径
+
+第四轮独立审查又抓到三个口子：校验失败后缓存已写、捕获异常即可二次放行；`_plan()` 用 `continue` 丢掉「整年参数全失败」的折；`turnover_ratio()` 与 `perf()` 的年化分母差一天。按要求先写失败测试：红色基线 **12 failed / 1 passed**，修完后 **78 passed in 8.56s**（原有 65 项全部保留）。
+
+### 三项修复
+
+| 编号 | 漏在哪 | 修法 | 证据 |
+|---|---|---|---|
+| R3 | `validate_panel()` 先写 `_validation_done = True` 再抛 `PanelValidationError`；调用方 catch 掉后，第二次 `engine.run()` 凭「done + 同一指纹」直接放行 | 只有 `blocking == []` 才写 `_validation_done` / `_validation_ok`；失败时显式置 False 并记 `_validation_failure`；`engine._ensure_valid()` 复用缓存必须同时满足「上次校验成功」与「指纹未变」 | `tests/test_p042_gate.py` 5 项：捕获后重跑仍抛、`raise_on_blocking=False` 不能开绿灯、校验后篡改必重查、合法面板可复用 |
+| R7 | `_plan()` 里 `if params is None: continue`：整年优化全失败的折从 `plan` 消失 → 不进失败汇总，且上一折参数顺着目标权重时间轴继续管这一年 | 失败折保留在 `plan`（参数空、该年目标权重 0 = 全现金）；新增 `optimization_mode` 三态 `optimized` / `external_params` / `optimization_failed`；外部参数模式计数记 `None`（报告显示「—」），不再冒充「0 个失败」 | `tests/test_p042_failures.py` 5 项：失败折仍在 `optimize_failures`、汇总标明失败、全折失败不表现为无失败、外部参数标模式、失败年不持仓 |
+| R8 | `turnover_ratio()` 用 `len(equity)/252`，`perf()` 用 `len(r)/252 = (len-1)/252`，样本越短偏差越大（21 个交易日差 5%） | 统一为 `max(len(equity.dropna()) - 1, 0) / 252` | `tests/test_p042_turnover.py` 3 项：253 点正好一年、短序列与 CAGR 同口径、21 点不多算一天 |
+
+### 新增测试（13 项，总计 78 项）
+
+| 文件 | 项数 | 覆盖 |
+|---|---|---|
+| `tests/test_p042_gate.py` | 5 | 首次失败后二次 run 仍抛；失败不留 done 标记；非抛错校验不开门禁；校验后改数据必重查；合法面板可安全复用 |
+| `tests/test_p042_failures.py` | 5 | 失败折仍在失败列表；汇总标 `optimization_failed`；全折失败不表现为无失败；外部参数标 `external_params` 且计数为 None；失败折不继承上一折参数 |
+| `tests/test_p042_turnover.py` | 3 | 年化换手与年化收益共用 `(n-1)/252`；短序列对齐 CAGR 指数；21 点不再多算一天 |
+
+### 回归（实际执行）
+
+- `pytest -q tests`：**78 passed in 8.56s**（输出存于 `reports/pytest.txt`）
+- `verify_p0_data.py` **30/30**；`verify_p0_compare.py` **13/13**；`verify_p0_walkforward.py` **20/20**
+- 全量回测 31.8s：三只 ETF 的 OOS 与 P0-4.1 完全一致（R7 在本轮生产数据上失败组合为 0，R3 无 blocking 数据）；年化换手因 R8 分母由 n 改为 n-1 微升（510300 双均线 4.9683，P0-4.1 为 4.9663 量级）
+- `reports/continuity.csv` 90 行、81 个边界**断点 0 处**；`reports/optimize_summary.csv` 90 行，`优化模式` 全为 `optimized`，合计参与 1200 / 成功 1170 / 失败 0 / 跳过 30
+
+> R7 的「全失败折」路径在生产数据上仍未真实触发（三条策略的网格都能跑通），只有测试覆盖；按验收标准如实标为「已修复并通过测试，但未被真实数据触发」。

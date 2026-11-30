@@ -42,6 +42,14 @@
 | R5.1 | 每折指标仍丢首日收益（总体 OOS 已修，折级没修） | 折循环 `eq_fold = seg / base; metrics.perf(eq_fold)` | ✅ 已关闭 | `_fold_metrics(seg, base)` 把「测试期前一日 = base」并入折序列；`tests/test_p041_fold_metrics.py` 5 项手工短序列对账 |
 | R7.1 | 失败记录不完整、且 `optimize_failures` 取全样本而非逐折 | 旧实现只有计数 | ✅ 已关闭 | 逐折记录 `fold_year/train_start/train_end/params/status/exception_type/exception_message`，汇总参与/成功/失败/跳过，全样本与逐折分离；`tests/test_p041_fold_optimize.py` 6 项；`reports/optimize_summary.csv` |
 
+## P0-4.2 级（第四轮独立审查，同一分支补充修）
+
+| 编号 | 问题 | 证据 | 状态 | 修复 |
+|---|---|---|---|---|
+| R3.2 | 校验失败仍留下「已通过」缓存，catch 掉异常后二次 `engine.run()` 直接放行 | `validate_panel()` 先写 `_validation_done=True` 再抛 `PanelValidationError`；`_ensure_valid()` 只看 done+指纹 | ✅ 已关闭 | 仅 `blocking == []` 才写 `_validation_done/_validation_ok`；失败置 False + `_validation_failure`；`_ensure_valid` 要求「上次成功」且「指纹一致」；`tests/test_p042_gate.py` 5 项（含捕获后重跑仍抛、`raise_on_blocking=False` 不开绿灯、校验后篡改重校验） |
+| R7.2 | 全部参数组合失败的折被 `continue` 掉：不进失败汇总，且上一折参数会静默延续进这一年 | `_plan()` 里 `if params is None: continue` | ✅ 已关闭 | 失败折保留在 `plan`（参数空、该年目标权重 0）；`optimization_mode` 三态（`optimized`/`external_params`/`optimization_failed`）；外部参数计数记 `None`（显示「—」）不再冒充 0 失败；`tests/test_p042_failures.py` 5 项 |
+| R8.2 | 年化换手与年化收益口径不一致 | `turnover_ratio()` 用 `len(equity)/252`，`perf()` 用 `len(r)/252` | ✅ 已关闭 | 统一 `max(len(equity.dropna()) - 1, 0) / 252`；`tests/test_p042_turnover.py` 3 项（253 点=1 年、短序列与 CAGR 同口径、21 点不算多一天） |
+
 
 ## M 级（未修，不影响当前结论）
 

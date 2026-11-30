@@ -4,22 +4,22 @@
 > 不含报告渲染（`quant/report.py`）、审计探针和单元测试——那些在 `CODE_ALL.md` 里。
 > 适合上下文 32k 左右的模型。
 
-> 代码总量：9 个 Python 文件，2262 行，85 KB
+> 代码总量：9 个 Python 文件，2318 行，87 KB
 
 ## 目录
 
 - **A. 数据层**
   - `quant/data.py`（70 行）
-  - `quant/datastore.py`（876 行）
+  - `quant/datastore.py`（885 行）
 - **B. 回测引擎**
-  - `quant/engine.py`（231 行）
+  - `quant/engine.py`（234 行）
 - **C. 策略与评估**
   - `quant/strategies.py`（99 行）
-  - `quant/walkforward.py`（306 行）
+  - `quant/walkforward.py`（331 行）
   - `quant/compare.py`（156 行）
-  - `quant/metrics.py`（79 行）
+  - `quant/metrics.py`（85 行）
 - **E. 脚本：主流程与验收**
-  - `scripts/run_backtest.py`（409 行）
+  - `scripts/run_backtest.py`（422 行）
   - `scripts/smoke.py`（36 行）
 
 ---
@@ -995,9 +995,18 @@ def validate_panel(panel: Panel, raise_on_blocking: bool = True) -> dict:
     panel.blocking = list(blocking)
     panel.warnings = list(warnings)
     panel.validation = {"blocking": list(blocking), "warnings": list(warnings)}
-    panel._validation_done = True
-    # 校验结果的「有效期」绑在数据指纹上：内容一变，指纹就对不上，必须重新校验
+    # P0-4.2 / R3：只有**没有 blocking** 的校验结果才允许被缓存复用。
+    # 以前这里先写 _validation_done = True 再抛异常，调用方把异常一 catch，
+    # 第二次 engine.run() 就凭 done + 同一个指纹直接放行——门禁形同虚设。
     panel._validation_fingerprint = panel_fingerprint(panel)
+    panel._validation_ok = not blocking
+    panel._validation_done = not blocking
+    if blocking:
+        # 明确标记这次校验没通过，避免任何调用路径把它当成「已校验可用」
+        panel._validation_failure = "\n".join(blocking)
+        panel._validation_done_at_failure = True
+    else:
+        panel._validation_failure = None
 
     if blocking and raise_on_blocking:
         raise PanelValidationError(
@@ -1125,8 +1134,11 @@ def _ensure_valid(panel) -> None:
     """
     from .datastore import panel_fingerprint, validate_panel
     done = bool(getattr(panel, "_validation_done", False))
+    ok = bool(getattr(panel, "_validation_ok", False))
     fp = panel_fingerprint(panel)
-    if done and getattr(panel, "_validation_fingerprint", None) == fp:
+    # P0-4.2 / R3：复用缓存必须同时满足「上次校验成功」+「内容没变」。
+    # 只看 done 会让「校验失败 → 捕获异常 → 再跑一次」直接溜过去。
+    if done and ok and getattr(panel, "_validation_fingerprint", None) == fp:
         return
     validate_panel(panel, raise_on_blocking=True)
 
@@ -1465,18 +1477,18 @@ def stability(folds: pd.DataFrame, grid: dict) -> pd.DataFrame:
     if folds is None or not len(folds):
         return pd.DataFrame()
     out = []
-    n = len(folds)
     for k in grid:
         if k not in folds:
             continue
-        vals = list(folds[k])
+        # 优化全失败的折没有参数（NaN），不参与"改了几次"的统计
+        vals = [v for v in folds[k].tolist() if pd.notna(v)]
         changes = sum(1 for a, b in zip(vals, vals[1:]) if a != b)
         out.append({
             "参数": k,
             "各年取值": " → ".join(str(v) for v in vals),
             "不同取值数": len(set(vals)),
             "改了几次": changes,
-            "跳变率": f"{changes / max(n - 1, 1):.0%}",
+            "跳变率": f"{changes / max(len(vals) - 1, 1):.0%}",
         })
     return pd.DataFrame(out)
 
@@ -1504,6 +1516,7 @@ def _plan(panel, strat, costs, capital, train_years, min_train_years,
             "测试年": y,
             "train_start": str(tr_start.date()),
             "train_end": str(tr_end.date()),
+            "optimization_mode": "optimized",
             "total_combinations": 0,
             "successful_combinations": 0,
             "failed_combinations": 0,
@@ -1512,6 +1525,15 @@ def _plan(panel, strat, costs, capital, train_years, min_train_years,
         if params_for_year is not None:
             params = dict(params_for_year(y))
             is_metric = float("nan")
+            # P0-4.2 / R7：外部指定参数时**没有跑优化**，计数必须是 None 而不是 0，
+            # 否则报告上「0 个失败」会被读成「优化过、没失败」。
+            record.update({
+                "optimization_mode": "external_params",
+                "total_combinations": None,
+                "successful_combinations": None,
+                "failed_combinations": None,
+                "skipped_combinations": None,
+            })
         else:
             warm = tr_start - pd.Timedelta(days=WARM_DAYS)
             pan_tr = _slice_panel(panel, warm, tr_end)
@@ -1537,6 +1559,14 @@ def _plan(panel, strat, costs, capital, train_years, min_train_years,
                 "exception_message": f.get("message"),
             } for f in (attrs.get("failures") or [])]
         if params is None:
+            # P0-4.2 / R7：全部组合失败的折**不许 continue 掉**——它必须出现在
+            # plan / 失败汇总 / 折表里，否则「一年没跑成」会彻底消失，
+            # 且上一折的参数会顺着目标权重时间轴一直延续进这一年。
+            record["optimization_mode"] = "optimization_failed"
+            plan.append({"year": y, "train_start": tr_start, "test_start": te_start,
+                         "test_end": te_end, "params": None, "is_metric": float("nan"),
+                         "n_failed": fails, "failures": fold_failures,
+                         "failure_record": record})
             continue
         plan.append({"year": y, "train_start": tr_start, "test_start": te_start,
                      "test_end": te_end, "params": params, "is_metric": is_metric,
@@ -1585,6 +1615,9 @@ def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
             sig_end = idx[i1 - 1]
         else:
             sig_end = idx[-1]
+        if p["params"] is None:
+            # 优化全失败的折：这一段保持 0 权重（全现金），绝不让上一折参数续命
+            continue
         w = strat.fn(panel, **p["params"])
         m = (idx >= sig_start) & (idx <= sig_end)
         target.loc[m, :] = w.reindex(idx[m], columns=panel.close.columns).to_numpy()
@@ -1609,8 +1642,12 @@ def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
             continue
         m = _fold_metrics(seg, base)          # R5：首日收益必须进指标
 
-        fails = int(p["n_failed"])
-        row = {"测试年": p["year"], **p["params"],
+        rec = p["failure_record"]
+        params = p["params"] or {}
+        # 优化全失败的折没有参数：整行参数列留空（NaN），但必须保留这一行，
+        # 否则"这一年没跑成"在折表里彻底消失。
+        row = {"测试年": p["year"], **{k: params.get(k) for k in strat.grid},
+               "优化模式": rec.get("optimization_mode"),
                "样本内夏普": round(float(p["is_metric"]), 3) if np.isfinite(p["is_metric"]) else None,
                "样本外收益": round(float(m.get("累计收益", float("nan"))), 4),
                "样本外夏普": round(float(m["夏普"]), 3) if m.get("夏普") is not None else None,
@@ -1620,9 +1657,9 @@ def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
                "期末现金": float(cash.loc[seg.index[-1]]),
                "起始持仓数": float(pos.loc[base_date].sum()) if base_date is not None else 0.0,
                "期末持仓数": float(pos.loc[seg.index[-1]].sum()),
-               "参与组合数": int(p["failure_record"]["total_combinations"]),
-               "成功组合数": int(p["failure_record"]["successful_combinations"]),
-               "失败组合数": fails}
+               "参与组合数": rec.get("total_combinations"),
+               "成功组合数": rec.get("successful_combinations"),
+               "失败组合数": rec.get("failed_combinations")}
         folds.append(row)
 
     if res.trades is not None and len(res.trades):
@@ -1880,14 +1917,20 @@ def yearly(equity: pd.Series) -> pd.DataFrame:
 
 
 def turnover_ratio(trades: pd.DataFrame, equity: pd.Series) -> float:
-    """年化换手 = 年化双边成交额 / 平均净值。"""
+    """年化换手 = 年化双边成交额 / 平均净值。
+
+    P0-4.2 / R8：年化口径必须和 `perf()` 一致——n 个净值只有 n-1 段收益间隔。
+    以前这里用 `len(equity)/252`，比 `perf()` 的 `len(r)/252 = (n-1)/252` 多算一天，
+    样本越短偏差越大（21 个交易日会差 5%）。
+    """
     if trades is None or not len(trades):
         return 0.0
-    years = len(equity.dropna()) / TRADING_DAYS
+    eq = equity.dropna()
+    years = max(len(eq) - 1, 0) / TRADING_DAYS
     if years <= 0:
         return 0.0
     notional = trades["amount"].abs().sum()
-    avg_eq = equity.dropna().mean()
+    avg_eq = eq.mean()
     return float(notional / avg_eq / years)
 
 
@@ -1942,6 +1985,18 @@ ASSETS = [
 def norm(s: pd.Series) -> pd.Series:
     s = s.dropna()
     return s / s.iloc[0] if len(s) else s
+
+
+def _num(v):
+    """P0-4.2 / R7：外部参数模式下没跑优化，计数是 None —— 显示成「—」而不是 0。"""
+    if v is None:
+        return "—"
+    try:
+        if pd.isna(v):
+            return "—"
+    except (TypeError, ValueError):
+        pass
+    return int(v)
 
 
 def align_norm(d: dict) -> dict:
@@ -2196,10 +2251,11 @@ def main():
                 opt_rows.append({"标的": names.get(code, code), "策略": r["label"],
                                  "折年份": int(x["测试年"]),
                                  "训练期": f"{x['train_start']} ~ {x['train_end']}",
-                                 "参与组合数": int(x["total_combinations"]),
-                                 "成功组合数": int(x["successful_combinations"]),
-                                 "失败组合数": int(x["failed_combinations"]),
-                                 "跳过组合数": int(x["skipped_combinations"])})
+                                 "优化模式": x.get("optimization_mode"),
+                                 "参与组合数": _num(x["total_combinations"]),
+                                 "成功组合数": _num(x["successful_combinations"]),
+                                 "失败组合数": _num(x["failed_combinations"]),
+                                 "跳过组合数": _num(x["skipped_combinations"])})
     cont_df = pd.DataFrame(cont_rows)
     fail_df = pd.DataFrame(fail_rows)
     opt_df = pd.DataFrame(opt_rows)

@@ -59,14 +59,20 @@ def yearly(equity: pd.Series) -> pd.DataFrame:
 
 
 def turnover_ratio(trades: pd.DataFrame, equity: pd.Series) -> float:
-    """年化换手 = 年化双边成交额 / 平均净值。"""
+    """年化换手 = 年化双边成交额 / 平均净值。
+
+    P0-4.2 / R8：年化口径必须和 `perf()` 一致——n 个净值只有 n-1 段收益间隔。
+    以前这里用 `len(equity)/252`，比 `perf()` 的 `len(r)/252 = (n-1)/252` 多算一天，
+    样本越短偏差越大（21 个交易日会差 5%）。
+    """
     if trades is None or not len(trades):
         return 0.0
-    years = len(equity.dropna()) / TRADING_DAYS
+    eq = equity.dropna()
+    years = max(len(eq) - 1, 0) / TRADING_DAYS
     if years <= 0:
         return 0.0
     notional = trades["amount"].abs().sum()
-    avg_eq = equity.dropna().mean()
+    avg_eq = eq.mean()
     return float(notional / avg_eq / years)
 
 

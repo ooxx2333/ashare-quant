@@ -866,9 +866,18 @@ def validate_panel(panel: Panel, raise_on_blocking: bool = True) -> dict:
     panel.blocking = list(blocking)
     panel.warnings = list(warnings)
     panel.validation = {"blocking": list(blocking), "warnings": list(warnings)}
-    panel._validation_done = True
-    # 校验结果的「有效期」绑在数据指纹上：内容一变，指纹就对不上，必须重新校验
+    # P0-4.2 / R3：只有**没有 blocking** 的校验结果才允许被缓存复用。
+    # 以前这里先写 _validation_done = True 再抛异常，调用方把异常一 catch，
+    # 第二次 engine.run() 就凭 done + 同一个指纹直接放行——门禁形同虚设。
     panel._validation_fingerprint = panel_fingerprint(panel)
+    panel._validation_ok = not blocking
+    panel._validation_done = not blocking
+    if blocking:
+        # 明确标记这次校验没通过，避免任何调用路径把它当成「已校验可用」
+        panel._validation_failure = "\n".join(blocking)
+        panel._validation_done_at_failure = True
+    else:
+        panel._validation_failure = None
 
     if blocking and raise_on_blocking:
         raise PanelValidationError(

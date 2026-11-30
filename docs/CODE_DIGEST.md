@@ -6,14 +6,14 @@
 ## 文件清单
 
 - `quant/data.py` — 71 行
-- `quant/datastore.py` — 877 行
-- `quant/engine.py` — 232 行
+- `quant/datastore.py` — 886 行
+- `quant/engine.py` — 235 行
 - `quant/strategies.py` — 100 行
-- `quant/walkforward.py` — 307 行
+- `quant/walkforward.py` — 332 行
 - `quant/compare.py` — 157 行
-- `quant/metrics.py` — 80 行
+- `quant/metrics.py` — 86 行
 - `quant/report.py` — 264 行
-- `scripts/run_backtest.py` — 410 行
+- `scripts/run_backtest.py` — 423 行
 - `scripts/smoke.py` — 37 行
 - `scripts/verify_p0_data.py` — 218 行
 - `scripts/verify_p0_compare.py` — 92 行
@@ -24,7 +24,7 @@
 - `scripts/audit_walkforward.py` — 101 行
 - `scripts/audit_baseline.py` — 80 行
 - `scripts/audit_windows.py` — 95 行
-- `scripts/make_audit.py` — 674 行
+- `scripts/make_audit.py` — 724 行
 - `scripts/check_audit_html.py` — 26 行
 - `scripts/make_code_dump.py` — 290 行
 - `tests/conftest.py` — 103 行
@@ -192,7 +192,7 @@
   　当日能成交的股数上限。东财 volume 字段单位是「手」=100 股。
 - `L107` **def _ensure_valid(panel) -> None**
   　正式回测入口的数据质量闸门：有 blocking 问题直接抛异常（R3）。
-- `L123` **def run(panel, target: pd.DataFrame, costs: Costs | None = None,
+- `L126` **def run(panel, target: pd.DataFrame, costs: Costs | None = None,
         capital: float = 1_000_000.0, state: AccountState | None = None) -> Result**
   　target: index=交易日, columns=代码, 值=目标权重(0~1)，剩余为现金。
 
@@ -234,7 +234,7 @@
 - `L133` **def _plan(panel, strat, costs, capital, train_years, min_train_years,
           params_for_year, strict)**
   　先决定每折用哪组参数、哪一段是测试期。这些决策只用测试年开始之前的数据。
-- `L197` **def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
+- `L215` **def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
                  train_years=3, min_train_years=2, params_for_year=None,
                  strict: bool = False)**
   　逐年滚动的**连续账户**回测。
@@ -272,7 +272,7 @@
   　逐年收益。用**日收益连乘**，不再用 g.iloc[-1]/g.iloc[0]-1
 - `L61` **def turnover_ratio(trades: pd.DataFrame, equity: pd.Series) -> float**
   　年化换手 = 年化双边成交额 / 平均净值。
-- `L73` **def summarize(equity: pd.Series, trades: pd.DataFrame | None = None) -> dict**
+- `L79` **def summarize(equity: pd.Series, trades: pd.DataFrame | None = None) -> dict**
 
 常量：
 - `TRADING_DAYS` = `252`
@@ -309,9 +309,11 @@
 ### scripts/run_backtest.py
 
 - `L36` **def norm(s: pd.Series) -> pd.Series**
-- `L41` **def align_norm(d: dict) -> dict**
+- `L41` **def _num(v)**
+  　P0-4.2 / R7：外部参数模式下没跑优化，计数是 None —— 显示成「—」而不是 0。
+- `L53` **def align_norm(d: dict) -> dict**
   　把多条净值线对齐到共同区间，并在区间起点重新归一到 1.0。
-- `L56` **def main()**
+- `L68` **def main()**
 
 常量：
 - `ROOT` = `os.path.dirname(os.path.dirname(os.path.abspath(__file__)))`
@@ -438,11 +440,11 @@
 
 ### scripts/make_audit.py
 
-- `L574` **def md(sections)**
-- `L603` **def inline(text)**
+- `L624` **def md(sections)**
+- `L653` **def inline(text)**
   　极简行内标记：**粗体** 与 `代码`。
-- `L617` **def to_html(sections)**
-- `L658` **def main()**
+- `L667` **def to_html(sections)**
+- `L708` **def main()**
 
 常量：
 - `ROOT` = `os.path.dirname(os.path.dirname(os.path.abspath(__file__)))`
