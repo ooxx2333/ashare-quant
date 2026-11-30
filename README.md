@@ -10,7 +10,8 @@
 ## 30 秒跑通
 
 ```powershell
-$py = "C:\Users\123\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe"
+# 需要 Python 3.10+ 与 pandas / numpy / Pillow（不需要 akshare，也不需要任何数据账号）
+$py = "python"                    # 换成你自己的解释器路径
 $env:PYTHONIOENCODING = "utf-8"
 
 & $py scripts/smoke.py            # 冒烟：一只 ETF 上跑三个策略，约 1 秒
