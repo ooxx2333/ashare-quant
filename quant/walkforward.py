@@ -253,7 +253,12 @@ def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
         else:
             sig_end = idx[-1]
         if p["params"] is None:
-            # 优化全失败的折：这一段保持 0 权重（全现金），绝不让上一折参数续命
+            # 优化全失败的折：这一段保持 0 权重（全现金），绝不让上一折参数续命。
+            # 关键在**边界日**：engine 用 shift(1)，T 日收盘的信号 T+1 开盘才成交，
+            # 所以要让失败折第一个交易日开盘就按 0 权重成交，必须把
+            # 「失败折首日的前一个交易日」（也就是上一折信号窗口的最后一天）写成 0。
+            # 只 continue 的话，那一天留着上一折的旧权重，失败折首日开盘仍会建/持仓。
+            target.loc[sig_start, :] = 0.0
             continue
         w = strat.fn(panel, **p["params"])
         m = (idx >= sig_start) & (idx <= sig_end)

@@ -4,7 +4,7 @@
 > 不含报告渲染（`quant/report.py`）、审计探针和单元测试——那些在 `CODE_ALL.md` 里。
 > 适合上下文 32k 左右的模型。
 
-> 代码总量：9 个 Python 文件，2318 行，87 KB
+> 代码总量：9 个 Python 文件，2323 行，87 KB
 
 ## 目录
 
@@ -15,7 +15,7 @@
   - `quant/engine.py`（234 行）
 - **C. 策略与评估**
   - `quant/strategies.py`（99 行）
-  - `quant/walkforward.py`（331 行）
+  - `quant/walkforward.py`（336 行）
   - `quant/compare.py`（156 行）
   - `quant/metrics.py`（85 行）
 - **E. 脚本：主流程与验收**
@@ -1616,7 +1616,12 @@ def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
         else:
             sig_end = idx[-1]
         if p["params"] is None:
-            # 优化全失败的折：这一段保持 0 权重（全现金），绝不让上一折参数续命
+            # 优化全失败的折：这一段保持 0 权重（全现金），绝不让上一折参数续命。
+            # 关键在**边界日**：engine 用 shift(1)，T 日收盘的信号 T+1 开盘才成交，
+            # 所以要让失败折第一个交易日开盘就按 0 权重成交，必须把
+            # 「失败折首日的前一个交易日」（也就是上一折信号窗口的最后一天）写成 0。
+            # 只 continue 的话，那一天留着上一折的旧权重，失败折首日开盘仍会建/持仓。
+            target.loc[sig_start, :] = 0.0
             continue
         w = strat.fn(panel, **p["params"])
         m = (idx >= sig_start) & (idx <= sig_end)

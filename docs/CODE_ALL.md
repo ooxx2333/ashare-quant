@@ -3,7 +3,7 @@
 > 项目的**全部源代码**，按阅读顺序排列，可以整份贴给对话模型。
 > 数据文件（CSV）与图表（PNG）不在里面，见文末清单。
 
-> 代码总量：26 个 Python 文件，5293 行，209 KB
+> 代码总量：26 个 Python 文件，5340 行，211 KB
 
 ## 目录
 
@@ -14,7 +14,7 @@
   - `quant/engine.py`（234 行）
 - **C. 策略与评估**
   - `quant/strategies.py`（99 行）
-  - `quant/walkforward.py`（331 行）
+  - `quant/walkforward.py`（336 行）
   - `quant/compare.py`（156 行）
   - `quant/metrics.py`（85 行）
 - **D. 报告渲染**
@@ -32,7 +32,7 @@
   - `scripts/audit_walkforward.py`（100 行）
   - `scripts/audit_baseline.py`（79 行）
   - `scripts/audit_windows.py`（94 行）
-  - `scripts/make_audit.py`（723 行）
+  - `scripts/make_audit.py`（765 行）
   - `scripts/check_audit_html.py`（25 行）
   - `scripts/make_code_dump.py`（289 行）
 - **G. 单元测试**
@@ -1635,7 +1635,12 @@ def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
         else:
             sig_end = idx[-1]
         if p["params"] is None:
-            # 优化全失败的折：这一段保持 0 权重（全现金），绝不让上一折参数续命
+            # 优化全失败的折：这一段保持 0 权重（全现金），绝不让上一折参数续命。
+            # 关键在**边界日**：engine 用 shift(1)，T 日收盘的信号 T+1 开盘才成交，
+            # 所以要让失败折第一个交易日开盘就按 0 权重成交，必须把
+            # 「失败折首日的前一个交易日」（也就是上一折信号窗口的最后一天）写成 0。
+            # 只 continue 的话，那一天留着上一折的旧权重，失败折首日开盘仍会建/持仓。
+            target.loc[sig_start, :] = 0.0
             continue
         w = strat.fn(panel, **p["params"])
         m = (idx >= sig_start) & (idx <= sig_end)
@@ -4498,6 +4503,48 @@ SECTIONS = [
                      "按验收标准如实标为「已修复并通过测试，但未被真实数据触发」。"),
         ],
     },
+    {
+        "id": "p0-4-3",
+        "title": "15. P0-4.3 补充修复：失败折的第一个交易日",
+        "blocks": [
+            ("p", "第五轮审查指出：P0-4.2 让全失败折留在 `plan` 里，但目标权重时间轴仍然 `continue`。"
+                  "上一折把旧权重一直写到 `sig_start = idx[i0-1]`——那正是失败折首日的**前一个交易日**；"
+                  "`engine` 用 `shift(1)`，T 日收盘的信号 T+1 开盘才成交，于是失败折**第一个交易日开盘仍在执行上一折的旧信号**。"
+                  "按要求先写失败测试：红色基线 **2 failed / 2 passed**，修完后 **82 passed in 11.92s**。"),
+            ("h3", "修法"),
+            ("p", "失败折分支里先写零目标再跳过——只有一行，但位置决定成败："),
+            ("code", "if p[\"params\"] is None:\n"
+                     "    # 关键在边界日：engine 用 shift(1)，T 日收盘信号 T+1 开盘成交。\n"
+                     "    # 要让失败折首日开盘就按 0 权重成交，必须把「失败折首日的前一个交易日」写成 0。\n"
+                     "    target.loc[sig_start, :] = 0.0\n"
+                     "    continue"),
+            ("ul", [
+                "**不清仓的强制动作一点没加**：成交仍受 T+1、涨跌停、成交量参与率、整手、佣金滑点约束；"
+                "首日卖不掉（例如成交量只有 0.5 手、容量不足一手）就在后续交易日继续挂单，直到清完。",
+                "**上一折自身测试期内的历史成交不变**：只改边界日的目标权重，不改上一折内部任何一天。",
+                "**成功折切换新参数的逻辑不受影响**：非失败分支完全未动。",
+            ]),
+            ("h3", "新增测试（4 项，总计 82 项）"),
+            ("table", {
+                "cols": ["测试", "检查什么"],
+                "rows": [
+                    ["`test_previous_fold_still_holds_until_boundary`", "边界日（失败折首日前一交易日）收盘仍持有上一折仓位，证明测试前提成立"],
+                    ["`test_failed_fold_liquidates_on_first_trading_day`", "失败折**第一个交易日**出现 SELL 成交，且当日收盘持仓为 0"],
+                    ["`test_keeps_trying_when_first_day_cannot_fill`", "首日成交量设为 0.5 手（容量 5 股 < 一手）→ 当天卖不掉、持仓仍在；随后 5 个交易日内清仓，2015 全年无持仓，且存在晚于首日的 SELL"],
+                    ["`test_successful_fold_after_failure_resumes`", "失败折之后的成功折恢复建仓；folds 里失败年 `optimization_mode=optimization_failed` 且参数为 NaN，成功年为 `optimized` 且参数正常"],
+                ],
+            }),
+            ("h3", "回归（实际执行）"),
+            ("ul", [
+                "`pytest -q tests`：**82 passed in 11.92s**（原有 78 项全部保留，输出存于 `reports/pytest.txt`）",
+                "`verify_p0_data.py` **30/30**；`verify_p0_compare.py` **13/13**；`verify_p0_walkforward.py` **20/20**",
+                "全量回测 34.6s：`compare.csv` 九行数字与 P0-4.2 **完全一致**（生产数据没有失败折），"
+                "`continuity.csv` 90 行、断点 0 处，`optimize_summary.csv` 90 行全为 `optimized`",
+            ]),
+            ("note", "这一条修的是「失败折开局仍带着上一折仓位」的漏洞。生产数据上失败组合为 0，所以数字不动——"
+                     "修复前后一致恰恰说明改的是漏洞而不是结果。"),
+        ],
+    },
 ]
 
 CSS = """
@@ -5516,6 +5563,7 @@ docs/CODE_*.md                  本文件所在位置（三档代码包）
 
 ### Git（master 主线）
 ```
+1b6f184  P0-4.2: gate cannot be bypassed, all-failed folds kept, turnover year basis unified
 f88a3b7  docs(p0-4.1): include the full pytest run (65 passed) in reports
 3c82f58  P0-4.1: detect volume/amount changes, fingerprint validation, per-fold metrics, per-fold failure logs
 4fc04fd  docs: regenerate source bundles after P0-4
@@ -5523,5 +5571,4 @@ f88a3b7  docs(p0-4.1): include the full pytest run (65 passed) in reports
 630928c  P0-4: continuous account state, transactional data snapshot, blocking validation
 7c84665  docs: README 顶部放滚动样本外净值图
 2ed95d7  docs: README 去掉本机解释器绝对路径，换成通用写法
-f63804e  docs: 记录远端仓库地址
 ```

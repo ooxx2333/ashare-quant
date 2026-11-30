@@ -24,7 +24,7 @@ $env:PYTHONIOENCODING = "utf-8"
 
 # 单元测试（pytest 装在项目内 .pystdeps/，见下）
 $env:PYTHONPATH = "$PWD\.pystdeps"
-& $py -m pytest -q tests -p no:cacheprovider    # 78 项
+& $py -m pytest -q tests -p no:cacheprovider    # 82 项
 ```
 
 跑完看 `reports/index.html`。依赖只有 pandas / numpy / Pillow（当前环境已自带），不需要装 akshare、不需要注册任何数据账号。
@@ -104,7 +104,21 @@ P0 阶段（分支 `fix/p0-infrastructure`）已全部修掉，并各自配了�
 | R5 | 总体 OOS 补了初始净值，但**每折**指标仍是 `seg/base → pct_change().dropna()`，首日收益进不了夏普/索提诺/回撤 | `_fold_metrics(seg, base)` 把「测试期前一日 = base」拼进折序列再算 `perf`，分折与总体口径一致、不重复计 | `tests/test_p041_fold_metrics.py` 5 项（手工短序列对账） |
 | R7 | 失败记录只有数量、且取的是全样本优化 | 每折独立记 `fold_year/train_start/train_end/params/status/exception_type/exception_message`，汇总参与/成功/失败/跳过组合数，各折不互相覆盖，全样本与逐折分开 | `tests/test_p041_fold_optimize.py` 6 项；报告「逐折优化计数」表 |
 
-测试总数从 65 涨到 **78**（P0-4.2 新增 13 项），P0 验收仍是 63 项（30/13/20）。
+测试总数从 65 涨到 **82**（P0-4.2 新增 13 项、P0-4.3 新增 4 项），P0 验收仍是 63 项（30/13/20）。
+
+### P0-4.3：失败折的首日边界
+
+P0-4.2 把「整年参数全失败」的折留在了 `plan` 里，但目标权重时间轴仍然跳过它——上一折的旧权重
+一直写到 `sig_start = idx[i0-1]`（失败折首日的**前一个交易日**）。`engine` 用 `shift(1)`，
+T 日收盘的信号 T+1 开盘才成交，于是失败折**第一个交易日开盘仍在按旧参数建仓/持仓**。
+
+修法是在失败折分支里先 `target.loc[sig_start, :] = 0.0` 再 `continue`：边界日收盘产生零目标，
+失败折首日开盘按 T+1 清仓。没有加任何「强行清仓」的捷径——成交照样受 T+1、涨跌停、成交量、
+整手、费用约束，首日卖不掉（例如成交量只有 0.5 手）就会在后续交易日继续挂单。
+
+`tests/test_p043_boundary.py` 4 项：边界日收盘仍持有上一折仓位、首日出现 SELL 且收盘零仓、
+首日成交量不足时后续继续清仓、失败折之后成功折恢复建仓且参数切换正常。
+生产数据上零影响——本轮 9 条策略没有失败折，修复前后 `compare.csv` 数字完全一致。
 
 ## 目录
 
@@ -126,7 +140,7 @@ scripts/
   verify_p0_compare.py    P0-2 验收
   verify_p0_walkforward.py P0-3 验收
   audit_*.py              第一阶段只读审计探针（不改数据）
-tests/                    pytest 单元测试（78 项：yearly 边界 5 + 折间连续性 8 + 窗口口径 3 + P0-4 28 + P0-4.1 21 + P0-4.2 13）
+tests/                    pytest 单元测试（82 项：yearly 边界 5 + 折间连续性 8 + 窗口口径 3 + P0-4 28 + P0-4.1 21 + P0-4.2 13 + P0-4.3 4）
 data/v1,v2/       带版本的日线缓存 + manifest.json（v1 = 修复前的原始快照，已封存）
 data/CURRENT      当前使用哪个版本
 data/bars/        旧缓存（v1 迁移源，保持原样不动）

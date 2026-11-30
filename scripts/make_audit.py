@@ -583,6 +583,48 @@ SECTIONS = [
                      "按验收标准如实标为「已修复并通过测试，但未被真实数据触发」。"),
         ],
     },
+    {
+        "id": "p0-4-3",
+        "title": "15. P0-4.3 补充修复：失败折的第一个交易日",
+        "blocks": [
+            ("p", "第五轮审查指出：P0-4.2 让全失败折留在 `plan` 里，但目标权重时间轴仍然 `continue`。"
+                  "上一折把旧权重一直写到 `sig_start = idx[i0-1]`——那正是失败折首日的**前一个交易日**；"
+                  "`engine` 用 `shift(1)`，T 日收盘的信号 T+1 开盘才成交，于是失败折**第一个交易日开盘仍在执行上一折的旧信号**。"
+                  "按要求先写失败测试：红色基线 **2 failed / 2 passed**，修完后 **82 passed in 11.92s**。"),
+            ("h3", "修法"),
+            ("p", "失败折分支里先写零目标再跳过——只有一行，但位置决定成败："),
+            ("code", "if p[\"params\"] is None:\n"
+                     "    # 关键在边界日：engine 用 shift(1)，T 日收盘信号 T+1 开盘成交。\n"
+                     "    # 要让失败折首日开盘就按 0 权重成交，必须把「失败折首日的前一个交易日」写成 0。\n"
+                     "    target.loc[sig_start, :] = 0.0\n"
+                     "    continue"),
+            ("ul", [
+                "**不清仓的强制动作一点没加**：成交仍受 T+1、涨跌停、成交量参与率、整手、佣金滑点约束；"
+                "首日卖不掉（例如成交量只有 0.5 手、容量不足一手）就在后续交易日继续挂单，直到清完。",
+                "**上一折自身测试期内的历史成交不变**：只改边界日的目标权重，不改上一折内部任何一天。",
+                "**成功折切换新参数的逻辑不受影响**：非失败分支完全未动。",
+            ]),
+            ("h3", "新增测试（4 项，总计 82 项）"),
+            ("table", {
+                "cols": ["测试", "检查什么"],
+                "rows": [
+                    ["`test_previous_fold_still_holds_until_boundary`", "边界日（失败折首日前一交易日）收盘仍持有上一折仓位，证明测试前提成立"],
+                    ["`test_failed_fold_liquidates_on_first_trading_day`", "失败折**第一个交易日**出现 SELL 成交，且当日收盘持仓为 0"],
+                    ["`test_keeps_trying_when_first_day_cannot_fill`", "首日成交量设为 0.5 手（容量 5 股 < 一手）→ 当天卖不掉、持仓仍在；随后 5 个交易日内清仓，2015 全年无持仓，且存在晚于首日的 SELL"],
+                    ["`test_successful_fold_after_failure_resumes`", "失败折之后的成功折恢复建仓；folds 里失败年 `optimization_mode=optimization_failed` 且参数为 NaN，成功年为 `optimized` 且参数正常"],
+                ],
+            }),
+            ("h3", "回归（实际执行）"),
+            ("ul", [
+                "`pytest -q tests`：**82 passed in 11.92s**（原有 78 项全部保留，输出存于 `reports/pytest.txt`）",
+                "`verify_p0_data.py` **30/30**；`verify_p0_compare.py` **13/13**；`verify_p0_walkforward.py` **20/20**",
+                "全量回测 34.6s：`compare.csv` 九行数字与 P0-4.2 **完全一致**（生产数据没有失败折），"
+                "`continuity.csv` 90 行、断点 0 处，`optimize_summary.csv` 90 行全为 `optimized`",
+            ]),
+            ("note", "这一条修的是「失败折开局仍带着上一折仓位」的漏洞。生产数据上失败组合为 0，所以数字不动——"
+                     "修复前后一致恰恰说明改的是漏洞而不是结果。"),
+        ],
+    },
 ]
 
 CSS = """

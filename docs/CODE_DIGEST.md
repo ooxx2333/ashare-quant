@@ -9,7 +9,7 @@
 - `quant/datastore.py` — 886 行
 - `quant/engine.py` — 235 行
 - `quant/strategies.py` — 100 行
-- `quant/walkforward.py` — 332 行
+- `quant/walkforward.py` — 337 行
 - `quant/compare.py` — 157 行
 - `quant/metrics.py` — 86 行
 - `quant/report.py` — 264 行
@@ -24,7 +24,7 @@
 - `scripts/audit_walkforward.py` — 101 行
 - `scripts/audit_baseline.py` — 80 行
 - `scripts/audit_windows.py` — 95 行
-- `scripts/make_audit.py` — 724 行
+- `scripts/make_audit.py` — 766 行
 - `scripts/check_audit_html.py` — 26 行
 - `scripts/make_code_dump.py` — 290 行
 - `tests/conftest.py` — 103 行
@@ -440,11 +440,11 @@
 
 ### scripts/make_audit.py
 
-- `L624` **def md(sections)**
-- `L653` **def inline(text)**
+- `L666` **def md(sections)**
+- `L695` **def inline(text)**
   　极简行内标记：**粗体** 与 `代码`。
-- `L667` **def to_html(sections)**
-- `L708` **def main()**
+- `L709` **def to_html(sections)**
+- `L750` **def main()**
 
 常量：
 - `ROOT` = `os.path.dirname(os.path.dirname(os.path.abspath(__file__)))`
