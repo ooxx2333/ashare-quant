@@ -3,7 +3,7 @@
 > 项目的**全部源代码**，按阅读顺序排列，可以整份贴给对话模型。
 > 数据文件（CSV）与图表（PNG）不在里面，见文末清单。
 
-> 代码总量：26 个 Python 文件，4896 行，190 KB
+> 代码总量：26 个 Python 文件，4897 行，190 KB
 
 ## 目录
 
@@ -20,7 +20,7 @@
 - **D. 报告渲染**
   - `quant/report.py`（263 行）
 - **E. 脚本：主流程与验收**
-  - `scripts/run_backtest.py`（384 行）
+  - `scripts/run_backtest.py`（385 行）
   - `scripts/smoke.py`（36 行）
   - `scripts/verify_p0_data.py`（217 行）
   - `scripts/verify_p0_compare.py`（91 行）
@@ -2273,8 +2273,9 @@ def main():
          "text": "每只 ETF 的样本外起点由<strong>它自己有真实行情的那一天</strong>决定，不由多标的面板的日历决定。"
                  "面板取的是三只 ETF 日期的并集，510300 在上市前有 109 行、510500 有 304 行是空的——"
                  "这些空行曾经让「预热够不够 250 天」的检查被凑满，把第一折提前到标的名下还没有数据的年份。"
-                 "现在先按标的自有区间裁剪（下表「剔除上市前空行」列），再滚动，所以三只 ETF 的样本外窗口不同："
-                 "510300 从 2017 年起、510500 从 2018 年起、159915 从 2016 年起。"
+                 "现在先按标的自有区间裁剪（下表「剔除上市前空行」列），再滚动；窗口起点是"
+                 "<strong>第一个测试年的前一个交易日</strong>（那天账户全现金 100 万，策略与基准都从这里出发），"
+                 "所以 510300 是 2016-12-30 起（测试年 2017 起）、510500 是 2017-12-29 起、159915 是 2015-12-31 起。"
                  "同一只 ETF 的三个策略窗口必须完全一致（最后一列核对），基准在同窗口上重跑。",
          "tables": [("比较窗口与口径", report.table_html(
              windows_df, (), (), ("交易日数", "剔除上市前空行")))],
@@ -4045,8 +4046,8 @@ SECTIONS = [
     },
     {
         "id": "p0-4",
-        "title": "P0-4 修复记录：账户连续性、数据快照与完整性阻断",
-        "body": [
+        "title": "12. P0-4 修复记录：账户连续性、数据快照与完整性阻断",
+        "blocks": [
             ("p", "第二轮代码级审查抓到三个**阻塞级**问题（R1–R3）与五个口径/质量问题（R4–R8）。"
                   "按要求先写能复现的失败测试，再改实现：红色基线 **18 failed / 7 passed / 3 errors**，"
                   "修完后 **44 passed in 4.28s**（原有 16 项全部保留）。"),
@@ -5119,12 +5120,12 @@ docs/CODE_*.md                  本文件所在位置（三档代码包）
 
 ### Git（master 主线）
 ```
+7b6c68b  docs(p0-4): report wording, exported diff, regenerated report
+630928c  P0-4: continuous account state, transactional data snapshot, blocking validation
 7c84665  docs: README 顶部放滚动样本外净值图
 2ed95d7  docs: README 去掉本机解释器绝对路径，换成通用写法
 f63804e  docs: 记录远端仓库地址
 df8dbac  fix(docs): 代码包围栏按源码内最长反引号串自适应，避免提前闭合
 fa31531  docs: 建立项目管理结构（STATUS/ROADMAP/ISSUES/DECISIONS/CHANGELOG）
 e4f5336  docs: export source as three-tier markdown for external review
-eb76dfe  P0 supplement: own-window comparison, keep flat folds, stable data cache, pytest suite
-df5495f  chore: .gitattributes 禁止换行符转换，保证数据版本 SHA256 可复现
 ```

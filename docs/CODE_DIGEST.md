@@ -13,7 +13,7 @@
 - `quant/compare.py` — 157 行
 - `quant/metrics.py` — 80 行
 - `quant/report.py` — 264 行
-- `scripts/run_backtest.py` — 385 行
+- `scripts/run_backtest.py` — 386 行
 - `scripts/smoke.py` — 37 行
 - `scripts/verify_p0_data.py` — 218 行
 - `scripts/verify_p0_compare.py` — 92 行
