@@ -115,6 +115,9 @@ def main():
                 "folds": wf["folds"], "best": wf["full_best"], "cmp": cmp_,
                 "stability": wf.get("stability"), "window": cmp_.window,
                 "failures": wf.get("optimize_failures") or [],
+                "opt_summary": wf.get("optimize_summary"),
+                "full_failures": wf.get("full_optimize_failures") or [],
+                "full_summary": wf.get("full_optimize_summary") or {},
             }
             if len(oos):
                 oos_by_strat.setdefault(name, {})[code] = norm(oos)
@@ -254,7 +257,7 @@ def main():
     stab_df = pd.DataFrame(st_rows)
 
     # 账户连续性核对：每折「期末现金/持仓」与下一折「起始现金/持仓」必须严格相等
-    cont_rows, fail_rows = [], []
+    cont_rows, fail_rows, opt_rows = [], [], []
     for (code, key), r in results.items():
         if key == "buy_hold" or r["folds"] is None or not len(r["folds"]):
             continue
@@ -276,10 +279,24 @@ def main():
             })
         for fail in (r.get("failures") or []):
             fail_rows.append({"标的": names.get(code, code), "策略": r["label"],
-                              "参数": str(fail.get("params")), "类型": fail.get("type"),
-                              "原因": str(fail.get("message"))[:120]})
+                              "折年份": fail.get("fold_year"),
+                              "训练期": f"{fail.get('train_start')} ~ {fail.get('train_end')}",
+                              "参数": str(fail.get("params")), "状态": fail.get("status"),
+                              "异常类型": fail.get("exception_type"),
+                              "原因": str(fail.get("exception_message"))[:120]})
+        s = r.get("opt_summary")
+        if s is not None and len(s):
+            for _, x in s.iterrows():
+                opt_rows.append({"标的": names.get(code, code), "策略": r["label"],
+                                 "折年份": int(x["测试年"]),
+                                 "训练期": f"{x['train_start']} ~ {x['train_end']}",
+                                 "参与组合数": int(x["total_combinations"]),
+                                 "成功组合数": int(x["successful_combinations"]),
+                                 "失败组合数": int(x["failed_combinations"]),
+                                 "跳过组合数": int(x["skipped_combinations"])})
     cont_df = pd.DataFrame(cont_rows)
     fail_df = pd.DataFrame(fail_rows)
+    opt_df = pd.DataFrame(opt_rows)
     breaks = int((cont_df["现金衔接"] == "断点").sum() + (cont_df["持仓衔接"] == "断点").sum()) if len(cont_df) else 0
 
     # ---- HTML ----
@@ -333,11 +350,15 @@ def main():
          "note": f"断点 {breaks} 处（应为 0）。起始值取的是「测试年开始前一天收盘」的账户状态，"
                  "所以相邻两折必然严格相等；样本外净值的第一条也是这一天（全现金），"
                  "基准从同一天、同样全现金开始。"},
-        {"heading": "参数优化失败披露（P0-4 / R7）",
-         "text": f"本轮总共 {sum(len(r.get('failures') or []) for r in results.values())} 个参数组合在优化时失败。"
+        {"heading": "参数优化失败披露（P0-4 / P0-4.1 · R7）",
+         "text": f"本轮逐折优化共记录 {int(opt_df['失败组合数'].sum()) if len(opt_df) else 0} 个失败组合。"
                  "旧实现用 `except Exception: continue` 把它们悄悄丢掉，等于在一个不完整的候选集里挑参数；"
-                 "现在每个失败组合的参数、异常类型、原因都在下表，报告也会给出成功/失败数量。",
-         "tables": [("失败的参数组合", report.table_html(fail_df, (), (), ()))] if len(fail_df) else [],
+                 "现在每折不覆盖地留下「折年份 / 训练窗 / 参数 / 异常类型 / 原因」，"
+                 "并单独给出参与、成功、失败、跳过的组合数。全样本优化与逐折优化分开统计，不混用。",
+         "tables": ([("逐折优化计数", report.table_html(opt_df, (), ("参与组合数", "成功组合数",
+                                                                    "失败组合数", "跳过组合数"),
+                                                        ("折年份",)))] if len(opt_df) else [])
+                   + ([("失败的参数组合", report.table_html(fail_df, (), (), ()))] if len(fail_df) else []),
          "note": "失败数为 0 说明本轮所有参数组合都成功算完；非 0 时结论只在「剩下的组合」里成立，必须这样引用。"},
         {"heading": "参数稳定性（审计 S3 的修复）",
          "text": "看「各年取值」就知道样本外为什么失效：同一策略相邻年份选出来的参数经常跳变。"
@@ -377,6 +398,9 @@ def main():
         stab_df.to_csv(os.path.join(report.OUT_DIR, "stability.csv"), index=False, encoding="utf-8-sig")
     if len(cont_df):
         cont_df.to_csv(os.path.join(report.OUT_DIR, "continuity.csv"), index=False, encoding="utf-8-sig")
+    if len(opt_df):
+        opt_df.to_csv(os.path.join(report.OUT_DIR, "optimize_summary.csv"), index=False,
+                      encoding="utf-8-sig")
     if len(fail_df):
         fail_df.to_csv(os.path.join(report.OUT_DIR, "optimize_failures.csv"), index=False, encoding="utf-8-sig")
 

@@ -24,7 +24,7 @@ $env:PYTHONIOENCODING = "utf-8"
 
 # 单元测试（pytest 装在项目内 .pystdeps/，见下）
 $env:PYTHONPATH = "$PWD\.pystdeps"
-& $py -m pytest -q tests -p no:cacheprovider    # 44 项
+& $py -m pytest -q tests -p no:cacheprovider    # 65 项
 ```
 
 跑完看 `reports/index.html`。依赖只有 pandas / numpy / Pillow（当前环境已自带），不需要装 akshare、不需要注册任何数据账号。
@@ -93,6 +93,19 @@ P0 阶段（分支 `fix/p0-infrastructure`）已全部修掉，并各自配了�
 口径变更的代价必须说清楚：基准年化从 4.71%/1.91%/0.93% 变成 **4.84%/2.04%/-0.24%**——
 不是数据变了，是旧口径让基准总在窗口第二天才建仓、系统性漏掉第一天；159915 漏掉的正好是 2016-01-04 的暴跌。
 
+### P0-4.1：数据变更检测、校验指纹与逐折指标（补充修复）
+
+独立审查指出上一轮还有四个漏点，P0-4.1 在同一分支继续补：
+
+| 编号 | 漏在哪 | 修复后 | 证据 |
+|---|---|---|---|
+| R2 | 版本升级只看 OHLC；成交量/成交额被源端修正不会触发新版本——而引擎有成交量参与率上限，volume 变了成交股数就变了 | 变更检测覆盖 `open/high/low/close/volume/amount`：价格绝对容差 1e-6，量额相对容差 1e-9；纯追加交易日不算改写；缺失字段直接报错。manifest 的 `version/rows/sha256` 与 sidecar、实际文件互相印证，真实不一致阻断回测 | `tests/test_p041_data.py` 6 项（含「只改 volume」「只改 amount」都开新版本） |
+| R3 | `_validation_done` 是个布尔缓存：校验后改 DataFrame 再回测就绕过了门禁 | 改成**数据指纹**：`panel_fingerprint()` 覆盖索引、标的、五个字段与 NaN 掩码；`engine._ensure_valid` 只在指纹相同时复用校验结果，否则重新校验 | `tests/test_p041_validate.py` 4 项（改 high<low 后 `engine.run` 阻断） |
+| R5 | 总体 OOS 补了初始净值，但**每折**指标仍是 `seg/base → pct_change().dropna()`，首日收益进不了夏普/索提诺/回撤 | `_fold_metrics(seg, base)` 把「测试期前一日 = base」拼进折序列再算 `perf`，分折与总体口径一致、不重复计 | `tests/test_p041_fold_metrics.py` 5 项（手工短序列对账） |
+| R7 | 失败记录只有数量、且取的是全样本优化 | 每折独立记 `fold_year/train_start/train_end/params/status/exception_type/exception_message`，汇总参与/成功/失败/跳过组合数，各折不互相覆盖，全样本与逐折分开 | `tests/test_p041_fold_optimize.py` 6 项；报告「逐折优化计数」表 |
+
+测试总数从 44 涨到 **65**，P0 验收仍是 63 项（30/13/20）。
+
 ## 目录
 
 ```
@@ -113,7 +126,7 @@ scripts/
   verify_p0_compare.py    P0-2 验收
   verify_p0_walkforward.py P0-3 验收
   audit_*.py              第一阶段只读审计探针（不改数据）
-tests/                    pytest 单元测试（16 项：yearly 边界 5 + 折间连续性 8 + 窗口口径 3）
+tests/                    pytest 单元测试（65 项：yearly 边界 5 + 折间连续性 8 + 窗口口径 3 + P0-4 28 + P0-4.1 21）
 data/v1,v2/       带版本的日线缓存 + manifest.json（v1 = 修复前的原始快照，已封存）
 data/CURRENT      当前使用哪个版本
 data/bars/        旧缓存（v1 迁移源，保持原样不动）

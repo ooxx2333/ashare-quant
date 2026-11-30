@@ -6,14 +6,14 @@
 ## 文件清单
 
 - `quant/data.py` — 71 行
-- `quant/datastore.py` — 730 行
-- `quant/engine.py` — 224 行
+- `quant/datastore.py` — 877 行
+- `quant/engine.py` — 232 行
 - `quant/strategies.py` — 100 行
-- `quant/walkforward.py` — 246 行
+- `quant/walkforward.py` — 307 行
 - `quant/compare.py` — 157 行
 - `quant/metrics.py` — 80 行
 - `quant/report.py` — 264 行
-- `scripts/run_backtest.py` — 386 行
+- `scripts/run_backtest.py` — 410 行
 - `scripts/smoke.py` — 37 行
 - `scripts/verify_p0_data.py` — 218 行
 - `scripts/verify_p0_compare.py` — 92 行
@@ -24,7 +24,7 @@
 - `scripts/audit_walkforward.py` — 101 行
 - `scripts/audit_baseline.py` — 80 行
 - `scripts/audit_windows.py` — 95 行
-- `scripts/make_audit.py` — 624 行
+- `scripts/make_audit.py` — 674 行
 - `scripts/check_audit_html.py` — 26 行
 - `scripts/make_code_dump.py` — 290 行
 - `tests/conftest.py` — 103 行
@@ -70,78 +70,89 @@
 
 ### quant/datastore.py
 
-- `L46` **class DataError(RuntimeError)**
+- `L52` **class DataError(RuntimeError)**
   　数据层所有异常的基类。
-- `L50` **class DataFetchError(DataError)**
+- `L56` **class DataFetchError(DataError)**
   　网络/接口层面失败。
-- `L54` **class DataEmptyError(DataError)**
+- `L60` **class DataEmptyError(DataError)**
   　接口正常返回但没有 K 线（停牌退市、代码错误）。
-- `L58` **class DataIntegrityError(DataError)**
+- `L64` **class DataIntegrityError(DataError)**
   　缓存损坏，或与 metadata 的 sha256 不符。
-- `L62` **class DataRangeError(DataError)**
+- `L68` **class DataRangeError(DataError)**
   　请求区间无法被缓存覆盖，且补齐失败。
-- `L68` **def _now() -> str**
-- `L72` **def _sha256_file(path: str) -> str**
-- `L80` **def _get_json(url: str, timeout: int = 25, retries: int = 4) -> dict**
-- `L93` **def secid(code: str, market: int | None = None) -> str**
+- `L74` **def _now() -> str**
+- `L78` **def _sha256_file(path: str) -> str**
+- `L86` **def _get_json(url: str, timeout: int = 25, retries: int = 4) -> dict**
+- `L99` **def secid(code: str, market: int | None = None) -> str**
   　6 位代码 -> 东财 secid。market: 1=沪 0=深。
-- `L103` **def _atomic_write_text(path: str, text: str) -> None**
-- `L110` **def _atomic_write_csv(df: pd.DataFrame, path: str) -> None**
-- `L122` **def list_versions() -> list[str]**
-- `L130` **def version_dir(v: str) -> str**
-- `L134` **def bars_dir(v: str) -> str**
-- `L138` **def manifest_path(v: str) -> str**
-- `L142` **def read_manifest(v: str) -> dict**
-- `L150` **def write_manifest(v: str, m: dict) -> None**
-- `L154` **def _set_current(v: str) -> None**
-- `L158` **def current_version() -> str**
+- `L109` **def _atomic_write_text(path: str, text: str) -> None**
+- `L116` **def _atomic_write_csv(df: pd.DataFrame, path: str) -> None**
+- `L128` **def list_versions() -> list[str]**
+- `L136` **def version_dir(v: str) -> str**
+- `L140` **def bars_dir(v: str) -> str**
+- `L144` **def manifest_path(v: str) -> str**
+- `L148` **def read_manifest(v: str) -> dict**
+- `L156` **def write_manifest(v: str, m: dict) -> None**
+- `L160` **def _set_current(v: str) -> None**
+- `L164` **def current_version() -> str**
   　当前工作版本。首次调用时把旧 data/bars 冻结成 v1，并复制出可写的 v2。
-- `L167` **def _new_version(parent: str | None, reason: str, sealed: bool = False) -> str**
-- `L187` **def _seal(v: str) -> None**
-- `L195` **def _bootstrap() -> str**
+- `L173` **def _new_version(parent: str | None, reason: str, sealed: bool = False) -> str**
+- `L193` **def _seal(v: str) -> None**
+- `L201` **def _bootstrap() -> str**
   　把旧的 data/bars 冻结为 v1（只读快照），再复制出 v2 作为工作版本。
-- `L229` **def meta_path(v: str, code: str) -> str**
-- `L233` **def csv_path(v: str, code: str) -> str**
-- `L237` **def _meta_from_frame(code, df, path, v, requested_beg, requested_end, note="") -> dict**
-- `L256` **def read_meta(v: str, code: str) -> dict | None**
-- `L268` **def _record(v: str, meta: dict) -> None**
-- `L276` **def load_frame(v: str, code: str, verify: bool = True) -> pd.DataFrame**
+- `L235` **def meta_path(v: str, code: str) -> str**
+- `L239` **def csv_path(v: str, code: str) -> str**
+- `L243` **def _meta_from_frame(code, df, path, v, requested_beg, requested_end, note="") -> dict**
+- `L262` **def read_meta(v: str, code: str) -> dict | None**
+- `L274` **def _record(v: str, meta: dict) -> None**
+- `L282` **def load_frame(v: str, code: str, verify: bool = True) -> pd.DataFrame**
   　读某个版本的缓存，并按 metadata 校验 sha256 与行数。
-- `L296` **def _download(code: str, beg: str, end: str, fqt: int = 1, sid: str | None = None) -> pd.DataFrame**
-- `L316` **def _merge(old: pd.DataFrame | None, new: pd.DataFrame, code: str) -> tuple[pd.DataFrame, list]**
-  　合并新旧数据，返回 (合并结果, 被改写的日期列表)。
-- `L336` **def fetch_bars(code: str, beg: str = "20100101", end: str = "20500101",
+- `L302` **def _download(code: str, beg: str, end: str, fqt: int = 1, sid: str | None = None) -> pd.DataFrame**
+- `L322` **def _changed_fields(old: pd.DataFrame, new: pd.DataFrame, code: str = "") -> dict**
+  　逐个字段找出被改写的交易日：{字段: [日期, ...]}。
+- `L360` **def _describe_change(detail: dict) -> str**
+  　把 {字段: [日期]} 说成人话，例如「close 3 天、volume 2 天」。
+- `L367` **def _merge(old: pd.DataFrame | None, new: pd.DataFrame,
+           code: str) -> tuple[pd.DataFrame, list, dict]**
+  　合并新旧数据，返回 (合并结果, 被改写的日期列表, {字段: 日期列表})。
+- `L383` **def fetch_bars(code: str, beg: str = "20100101", end: str = "20500101",
                fqt: int = 1, sid: str | None = None, refresh: bool = False,
                version: str | None = None, verify: bool = True,
                allow_new_version: bool = True) -> pd.DataFrame**
   　取日线，返回**该版本内该标的的全部**数据（不是只返回请求区间）。
-- `L356` **def _fetch_bars_core(code: str, beg: str, end: str, fqt: int = 1, sid: str | None = None,
+- `L403` **def _fetch_bars_core(code: str, beg: str, end: str, fqt: int = 1, sid: str | None = None,
                      refresh: bool = False, version: str | None = None,
-                     verify: bool = True, allow_new_version: bool = True)**
+                     verify: bool = True, allow_new_version: bool = True,
+                     merge_into: str | None = None)**
   　返回 (数据, 数据实际来自哪个版本)。load_panel 靠第二个返回值做事务式校验。
-- `L413` **def _write_version_frame(v: str, code: str, df: pd.DataFrame, beg: str, end: str, note: str = "")**
-- `L424` **def _norm_date(s: str) -> str**
-- `L436` **def _compact(s: str) -> str**
-- `L444` **class Panel**
+- `L466` **def _write_version_frame(v: str, code: str, df: pd.DataFrame, beg: str, end: str, note: str = "")**
+- `L477` **def _norm_date(s: str) -> str**
+- `L489` **def _compact(s: str) -> str**
+- `L497` **class Panel**
   　多标的对齐面板。所有字段 index=交易日, columns=代码。
-  - `L457` def dates(self) -> pd.DatetimeIndex
-  - `L460` def returns(self) -> pd.DataFrame
-- `L464` **def check_frame(df: pd.DataFrame, code: str = "") -> list[str]**
+  - `L510` def dates(self) -> pd.DatetimeIndex
+  - `L513` def returns(self) -> pd.DataFrame
+- `L517` **def check_frame(df: pd.DataFrame, code: str = "") -> list[str]**
   　单标的完整性检查，返回问题描述列表（空列表 = 干净）。
-- `L499` **def known_gaps() -> dict**
+- `L552` **def known_gaps() -> dict**
   　已知行情缺口白名单（data/known_gaps.json）。缺了列表外的新日期要当问题看。
-- `L509` **def _panel_missing(panel: Panel) -> dict**
+- `L562` **def _panel_missing(panel: Panel) -> dict**
   　以所有标的日期的并集为参照，找每个标的在自己存续期内的缺失日。
-- `L537` **def _frames_to_panel(frames: dict, v: str) -> Panel**
-- `L547` **def load_panel(codes, beg: str = "20100101", end: str = "20500101",
+- `L590` **def _frames_to_panel(frames: dict, v: str) -> Panel**
+- `L600` **def load_panel(codes, beg: str = "20100101", end: str = "20500101",
                refresh: bool = False, version: str | None = None,
                max_reloads: int = 3) -> Panel**
   　把多个标的拼成对齐面板。
-- `L604` **class PanelValidationError(DataIntegrityError)**
+- `L661` **class PanelValidationError(DataIntegrityError)**
   　面板存在必须阻断回测的问题。
-- `L608` **def _check_panel_frame(panel: Panel, code: str) -> tuple[list, list]**
+- `L665` **def _check_panel_frame(panel: Panel, code: str) -> tuple[list, list]**
   　返回 (blocking, warnings)。分类原则：错的数据会算错钱 → blocking；已知缺口 → warning。
-- `L669` **def validate_panel(panel: Panel, raise_on_blocking: bool = True) -> dict**
+- `L726` **def panel_fingerprint(panel: Panel) -> str**
+  　Panel 内容指纹（P0-4.1 / R3）。
+- `L748` **def _count_rows(path: str) -> int**
+- `L753` **def _check_manifest_consistency(panel: Panel, v: str) -> list**
+  　manifest / sidecar metadata / 实际 CSV / sha256 / 行数 必须互相印证。
+- `L823` **def validate_panel(panel: Panel, raise_on_blocking: bool = True) -> dict**
   　统一的数据质量分级入口。
 
 常量：
@@ -154,6 +165,9 @@
 - `LEGACY_BAR_DIR` = `os.path.join(DATA_ROOT, 'bars')`
 - `CURRENT_FILE` = `os.path.join(DATA_ROOT, 'CURRENT')`
 - `PRICE_TOL` = `1e-06`
+- `VOLUME_TOL` = `1e-09`
+- `AMOUNT_TOL` = `1e-09`
+- `HIST_FIELDS` = `('open', 'high', 'low', 'close', 'volume', 'amount')`
 - `_VERSION_RE` = `re.compile('^v(\\d+)$')`
 
 
@@ -178,7 +192,7 @@
   　当日能成交的股数上限。东财 volume 字段单位是「手」=100 股。
 - `L107` **def _ensure_valid(panel) -> None**
   　正式回测入口的数据质量闸门：有 blocking 问题直接抛异常（R3）。
-- `L115` **def run(panel, target: pd.DataFrame, costs: Costs | None = None,
+- `L123` **def run(panel, target: pd.DataFrame, costs: Costs | None = None,
         capital: float = 1_000_000.0, state: AccountState | None = None) -> Result**
   　target: index=交易日, columns=代码, 值=目标权重(0~1)，剩余为现金。
 
@@ -210,15 +224,17 @@
 - `L35` **def backtest(panel, strat_fn, params, costs, capital=1_000_000.0, state=None)**
 - `L40` **def _metrics_between(equity: pd.Series, start, end) -> dict**
   　只在 [start, end] 上算指标；预热区间的盈亏不计入。
-- `L48` **def optimize(panel, strat: Strategy, costs, capital=1_000_000.0, metric="夏普",
+- `L48` **def _fold_metrics(seg: pd.Series, base: float) -> dict**
+  　分折指标（P0-4.1 / R5）：把「测试期前一日净值」作为起点接进序列。
+- `L62` **def optimize(panel, strat: Strategy, costs, capital=1_000_000.0, metric="夏普",
              eval_from=None, eval_to=None, strict: bool = False)**
   　样本内按指标挑最优参数。
-- `L94` **def stability(folds: pd.DataFrame, grid: dict) -> pd.DataFrame**
+- `L112` **def stability(folds: pd.DataFrame, grid: dict) -> pd.DataFrame**
   　参数稳定性：每个参数在折间取过哪些值、改了几次。
-- `L115` **def _plan(panel, strat, costs, capital, train_years, min_train_years,
+- `L133` **def _plan(panel, strat, costs, capital, train_years, min_train_years,
           params_for_year, strict)**
   　先决定每折用哪组参数、哪一段是测试期。这些决策只用测试年开始之前的数据。
-- `L151` **def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
+- `L197` **def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
                  train_years=3, min_train_years=2, params_for_year=None,
                  strict: bool = False)**
   　逐年滚动的**连续账户**回测。
@@ -422,11 +438,11 @@
 
 ### scripts/make_audit.py
 
-- `L524` **def md(sections)**
-- `L553` **def inline(text)**
+- `L574` **def md(sections)**
+- `L603` **def inline(text)**
   　极简行内标记：**粗体** 与 `代码`。
-- `L567` **def to_html(sections)**
-- `L608` **def main()**
+- `L617` **def to_html(sections)**
+- `L658` **def main()**
 
 常量：
 - `ROOT` = `os.path.dirname(os.path.dirname(os.path.abspath(__file__)))`

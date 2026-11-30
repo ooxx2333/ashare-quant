@@ -80,3 +80,20 @@
   停牌零成交、>20 天空档、白名单缺口列为 warnings。正式入口 `pipeline.load_checked_panel()` 遇到
   blocking 直接抛 `PanelValidationError`。
 - **代价**：测试用的合成行情必须自洽（`high ≥ max(open, close)`），过去几个"随便造"的 fixture 不得不修正。
+
+## ADR-012 历史数据「变没变」必须覆盖成交量与成交额，容差按字段分开
+
+- **背景**：引擎有成交量参与率上限（单日最多吃 10% 成交量），volume 被源端修正会直接改变成交股数、
+  成本与净值；旧 `_merge()` 只比 OHLC，这类修正不会开新版本，历史快照就不再可复现。
+- **决定**：`HIST_FIELDS = (open, high, low, close, volume, amount)` 逐字段比较；价格用绝对容差
+  `1e-6`（前复权保留 6 位小数），量额用相对容差 `1e-9 * max(|a|, |b|, 1)`；两边都 NaN 视为未变、
+  一边 NaN 视为变；字段缺失直接抛 `DataIntegrityError`（不静默跳过）。纯追加新交易日不算改写。
+- **代价**：数据源对历史 amount 的轻微舍入修正也会开新版本（版本会变多），这是刻意的——
+  宁可多一个版本，也不要"同一版本号对应两份不同数据"。
+
+## ADR-013 校验结果用数据指纹缓存，不用布尔标志
+
+- **背景**：`panel._validation_done = True` 之后，任何代码改 DataFrame 都能绕过门禁。
+- **决定**：`panel_fingerprint(panel)` 对 index（asi8）、codes、五个字段数组与 NaN 掩码取 sha256；
+  `engine._ensure_valid` 只有在「已完成校验 且 指纹与校验时一致」时才复用结果，否则重新全校验。
+- **代价**：每次 `engine.run` 多一次全表哈希（三只 ETF、3634 行，毫秒级），换来"改过的数据一定被重查"。

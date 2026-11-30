@@ -300,3 +300,35 @@
 | `tests/test_optimize_errors.py` | 2 | 失败组合被记录；strict 模式抛错 |
 
 > 本轮仍未改策略逻辑、未加品种、未接券商、未真实下单；R1–R8 全部通过后才算 P0 系列收尾。
+
+## 13. P0-4.1 补充修复：数据变更检测、校验指纹、折级指标、逐折优化记录
+
+第三轮独立审查指出 P0-4 仍有四个漏点：变更检测漏掉成交量/成交额、manifest 不能自证、校验结果靠布尔缓存可被绕过、折级指标仍丢首日、逐折优化失败记录不完整。按要求先写失败测试：红色基线 **19 failed / 2 passed**（两个设计内通过的是「纯追加不误判」与「strict 已会抛」），修完后 **65 passed in 7.40s**（原有 44 项全部保留）。
+
+### 四项修复
+
+| 编号 | 漏在哪 | 修法 | 证据 |
+|---|---|---|---|
+| R2 | `_merge()` 只比 OHLC；历史 volume/amount 被源端修正不会开新版本，而引擎有成交量参与率上限，volume 变了成交股数就变 | `HIST_FIELDS = (open, high, low, close, volume, amount)` 逐字段比；价格绝对容差 `1e-6`、量额相对容差 `1e-9`；两边都 NaN 算未变、一边 NaN 算变；缺字段直接抛；纯追加交易日不算改写。manifest ↔ sidecar ↔ 实际文件 ↔ sha256 ↔ 行数互相核对；旧条目缺 `version` 但文件一致时补写（元数据修复），真实不一致阻断 | `tests/test_p041_data.py` 6 项，含「只改 volume」「只改 amount」都开新版本、旧版本 sha 不变 |
+| R3 | `_validation_done` 是布尔缓存：校验后改 DataFrame 再回测就绕过门禁 | `panel_fingerprint()`（index asi8 + codes + 五个字段数组 + NaN 掩码 取 sha256）；`engine._ensure_valid` 只在指纹一致时复用校验结果，否则重新全校验 | `tests/test_p041_validate.py` 4 项；改 `high < low` 后 `engine.run` 必须抛 `PanelValidationError` |
+| R5 | 总体 OOS 已补初始净值，但每折仍是 `eq_fold = seg / base; perf(eq_fold)`，首日收益进不了夏普/索提诺/回撤 | `_fold_metrics(seg, base)` 把「测试期前一日 = base」拼进折序列再算 `perf`，分折与总体口径一致、不重复计 | `tests/test_p041_fold_metrics.py` 5 项，用手工短序列（+10%/-10%/…) 逐项对账 |
+| R7 | 失败记录只有数量、且取自全样本优化 | 逐折记录 `fold_year/train_start/train_end/params/status/exception_type/exception_message`，汇总参与/成功/失败/跳过组合数；各折不覆盖，全样本与逐折分开 | `tests/test_p041_fold_optimize.py` 6 项；报告新增「逐折优化计数」表与 `reports/optimize_summary.csv` |
+
+### 新增测试（21 项，总计 65 项）
+
+| 文件 | 项数 | 覆盖 |
+|---|---|---|
+| `tests/test_p041_data.py` | 6 | 只改 volume / 只改 amount / 整根 K 线改都开新版本；纯追加不误判；旧版本不可变；manifest 与帧元数据一致 |
+| `tests/test_p041_validate.py` | 4 | 校验后改 OHLC/volume 必须重查并阻断；未改动可安全复用 |
+| `tests/test_p041_fold_metrics.py` | 5 | 折级夏普/索提诺/回撤含首日；与逐日收益连乘一致；首日不重复计 |
+| `tests/test_p041_fold_optimize.py` | 6 | 每折独立记录失败；两折不互相覆盖；含参数与异常原因；计数自洽；strict 阻断 |
+
+### 回归（实际执行）
+
+- `pytest -q tests`：**65 passed in 7.40s**
+- `verify_p0_data.py`：**30 项通过 / 0 失败**（含修复后 manifest 版本字段补齐）
+- `verify_p0_compare.py`：**13/13**；`verify_p0_walkforward.py`：**20/20**
+- 全量回测 31.7s，三只 ETF 的 OOS 与 P0-4 数字一致（R5 只改折级指标，不改总体 OOS）；分折收益连乘与 OOS 总收益一致（510300 双均线 0.2622 vs 2.47%×9.54 年 ≈ 0.2626）
+- `reports/continuity.csv` 90 行、81 个边界**断点 0 处**；`reports/optimize_summary.csv` 90 行，合计参与 1200 / 成功 1170 / 失败 0 / 跳过 30
+
+> 本轮同样没有改策略、加品种、接券商或真实下单；「跳过 30」是优化指标非有限值（如样本不足）的组合，现在会被明确披露而不是静默消失。

@@ -4,22 +4,22 @@
 > 不含报告渲染（`quant/report.py`）、审计探针和单元测试——那些在 `CODE_ALL.md` 里。
 > 适合上下文 32k 左右的模型。
 
-> 代码总量：9 个 Python 文件，2022 行，75 KB
+> 代码总量：9 个 Python 文件，2262 行，85 KB
 
 ## 目录
 
 - **A. 数据层**
   - `quant/data.py`（70 行）
-  - `quant/datastore.py`（729 行）
+  - `quant/datastore.py`（876 行）
 - **B. 回测引擎**
-  - `quant/engine.py`（223 行）
+  - `quant/engine.py`（231 行）
 - **C. 策略与评估**
   - `quant/strategies.py`（99 行）
-  - `quant/walkforward.py`（245 行）
+  - `quant/walkforward.py`（306 行）
   - `quant/compare.py`（156 行）
   - `quant/metrics.py`（79 行）
 - **E. 脚本：主流程与验收**
-  - `scripts/run_backtest.py`（385 行）
+  - `scripts/run_backtest.py`（409 行）
   - `scripts/smoke.py`（36 行）
 
 ---
@@ -155,6 +155,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime
 
+import numpy as np
 import pandas as pd
 
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
@@ -170,6 +171,11 @@ CURRENT_FILE = os.path.join(DATA_ROOT, "CURRENT")
 
 # 浮点对齐容差：判断"重叠区间价格是否被改写"（分红导致的前复权重算）
 PRICE_TOL = 1e-6
+# 成交量/成交额是浮点，但数值量级大（手、元），用相对容差比绝对容差稳。
+# 1e-9 的意思是「相对差超过十亿分之一才算改写」——源端四舍五入抖动不算，真实修正必须算。
+VOLUME_TOL = 1e-9
+AMOUNT_TOL = 1e-9
+HIST_FIELDS = ("open", "high", "low", "close", "volume", "amount")
 
 
 class DataError(RuntimeError):
@@ -442,24 +448,65 @@ def _download(code: str, beg: str, end: str, fqt: int = 1, sid: str | None = Non
     return df
 
 
-def _merge(old: pd.DataFrame | None, new: pd.DataFrame, code: str) -> tuple[pd.DataFrame, list]:
-    """合并新旧数据，返回 (合并结果, 被改写的日期列表)。
+def _changed_fields(old: pd.DataFrame, new: pd.DataFrame, code: str = "") -> dict:
+    """逐个字段找出被改写的交易日：{字段: [日期, ...]}。
 
-    被改写 = 同一个交易日，新旧价格差超过 PRICE_TOL（前复权重算的典型信号）。
+    P0-4.1 / R2：不只比 OHLC。回测有成交量参与率限制，volume 变了成交股数就变；
+    amount 变了成交成本/换手就变。只比价格会把「历史被修正过」误判成同一条数据。
+
+    浮点处理：
+      * 两边都是 NaN -> 不算改写；
+      * 一边 NaN 一边有值 -> 算改写（不是「缺失可忽略」）；
+      * 价格用绝对容差 PRICE_TOL，volume/amount 用相对容差；
+      * 字段缺失直接抛错，绝不静默跳过。
+    """
+    both = old.index.intersection(new.index)
+    out: dict = {}
+    if not len(both):
+        return out
+    for f in HIST_FIELDS:
+        if f not in old.columns or f not in new.columns:
+            raise DataIntegrityError(
+                f"{code} 历史数据缺字段 {f}，无法判断是否被改写"
+                f"（旧字段={list(old.columns)}，新字段={list(new.columns)}）")
+        a = pd.to_numeric(old.loc[both, f], errors="coerce").to_numpy(dtype="float64")
+        b = pd.to_numeric(new.loc[both, f], errors="coerce").to_numpy(dtype="float64")
+        na, nb = np.isnan(a), np.isnan(b)
+        both_nan = na & nb
+        one_nan = na ^ nb
+        if f in ("volume", "amount"):
+            tol = VOLUME_TOL if f == "volume" else AMOUNT_TOL
+            scale = np.maximum(np.maximum(np.abs(a), np.abs(b)), 1.0)
+            diff = np.abs(a - b) > tol * scale
+        else:
+            diff = np.abs(a - b) > PRICE_TOL
+        diff = np.where(both_nan, False, np.where(one_nan, True, diff))
+        if diff.any():
+            out[f] = [d for d in both[diff]]
+    return out
+
+
+def _describe_change(detail: dict) -> str:
+    """把 {字段: [日期]} 说成人话，例如「close 3 天、volume 2 天」。"""
+    if not detail:
+        return "无"
+    return "、".join(f"{k} {len(v)} 天" for k, v in detail.items())
+
+
+def _merge(old: pd.DataFrame | None, new: pd.DataFrame,
+           code: str) -> tuple[pd.DataFrame, list, dict]:
+    """合并新旧数据，返回 (合并结果, 被改写的日期列表, {字段: 日期列表})。
+
+    被改写 = 同一交易日任一历史字段（OHLC / volume / amount）超出容差，
+    这是「源端重算了历史」的信号，必须开新版本而不是就地覆盖。
     """
     if old is None or not len(old):
-        return new.sort_index(), []
-    both = old.index.intersection(new.index)
-    changed = []
-    if len(both):
-        a = old.loc[both, ["open", "high", "low", "close"]]
-        b = new.loc[both, ["open", "high", "low", "close"]]
-        diff = (a - b).abs() > PRICE_TOL
-        if diff.to_numpy().any():
-            changed = [str(d.date()) for d in both[diff.any(axis=1)]]
+        return new.sort_index(), [], {}
+    detail = _changed_fields(old, new, code)
+    changed = sorted({str(d.date()) for days in detail.values() for d in days})
     merged = pd.concat([old, new])
     merged = merged[~merged.index.duplicated(keep="last")].sort_index()
-    return merged, changed
+    return merged, changed, detail
 
 
 def fetch_bars(code: str, beg: str = "20100101", end: str = "20500101",
@@ -484,7 +531,8 @@ def fetch_bars(code: str, beg: str = "20100101", end: str = "20500101",
 
 def _fetch_bars_core(code: str, beg: str, end: str, fqt: int = 1, sid: str | None = None,
                      refresh: bool = False, version: str | None = None,
-                     verify: bool = True, allow_new_version: bool = True):
+                     verify: bool = True, allow_new_version: bool = True,
+                     merge_into: str | None = None):
     """返回 (数据, 数据实际来自哪个版本)。load_panel 靠第二个返回值做事务式校验。"""
     pinned = version is not None
     v = version or current_version()
@@ -518,22 +566,27 @@ def _fetch_bars_core(code: str, beg: str, end: str, fqt: int = 1, sid: str | Non
     dl_beg = _compact(min(_norm_date(beg) or "", (meta or {}).get("data_beg", "")) or beg)
     dl_end = _compact(max(_norm_date(end) or "", (meta or {}).get("data_end", "")) or end)
     new = _download(code, dl_beg, dl_end, fqt=fqt, sid=sid)
-    merged, changed = _merge(have, new, code)
+    merged, changed, detail = _merge(have, new, code)
 
     target = v
     if changed:
         if not allow_new_version:
             raise DataIntegrityError(
-                f"{code} 历史价格被改写 {len(changed)} 天，但当前流程禁止开新版本")
-        # 历史价格被改写：绝不能就地覆盖，开新版本继承旧数据再写
-        target = _new_version(v, f"前复权重算：{code} 有 {len(changed)} 个交易日价格变化")
-        _seal(v)
-        _set_current(target)
-        have2 = load_frame(target, code, verify=False) if os.path.exists(csv_path(target, code)) else None
-        merged, _ = _merge(have2, new, code)
+                f"{code} 历史数据被改写 {len(changed)} 天，但当前流程禁止开新版本")
+        if merge_into and merge_into == v and not read_manifest(v).get("sealed"):
+            # 同一轮加载里已经为别的标的开过新版本：把这次改写也写进那个快照，
+            # 不要再开一个版本（否则 3 只标的各改写一次就会炸出 3 个版本）。
+            target = v
+        else:
+            # 历史数据被改写：绝不能就地覆盖，开新版本继承旧数据再写
+            target = _new_version(v, f"历史数据被改写：{code}（{_describe_change(detail)}）")
+            _seal(v)
+            _set_current(target)
+            have2 = load_frame(target, code, verify=False) if os.path.exists(csv_path(target, code)) else None
+            merged, changed, detail = _merge(have2, new, code)
 
     _write_version_frame(target, code, merged, beg, end,
-                         note=f"改写 {len(changed)} 天" if changed else "")
+                         note=f"改写 {len(changed)} 天：{_describe_change(detail)}" if changed else "")
     if target != v:
         return load_frame(target, code, verify=verify), target
     return merged, v
@@ -697,17 +750,21 @@ def load_panel(codes, beg: str = "20100101", end: str = "20500101",
         raise DataError("一个标的都没取到")
 
     want = version or current_version()
+    snapshot: str | None = None      # 本轮已经开出来的新快照：后续标的历史改写都并进它
     for attempt in range(max_reloads):
         frames, versions, errors = {}, {}, []
         for code, sid in norm:
             try:
                 df, v_used = _fetch_bars_core(code, beg, end, sid=sid, refresh=refresh,
-                                              version=(want if pinned else None))
+                                              version=(want if pinned else None),
+                                              merge_into=(None if pinned else snapshot))
             except DataError as exc:
                 errors.append(f"{code}: {exc}")
                 continue
             frames[code] = df
             versions[code] = v_used
+            if not pinned and v_used != want:
+                snapshot, want = v_used, v_used
         if errors:
             raise DataError("取数失败，拒绝用残缺数据继续：\n  " + "\n  ".join(errors))
         distinct = set(versions.values())
@@ -795,6 +852,103 @@ def _check_panel_frame(panel: Panel, code: str) -> tuple[list, list]:
     return blocking, warnings
 
 
+def panel_fingerprint(panel: Panel) -> str:
+    """Panel 内容指纹（P0-4.1 / R3）。
+
+    校验通过后把指纹挂在 panel 上；正式回测前重算一次，对不上就重新校验。
+    这样「校验完再改 DataFrame」不能靠布尔缓存绕过门禁。
+    """
+    h = hashlib.sha256()
+    idx = panel.close.index
+    h.update(np.ascontiguousarray(idx.asi8).tobytes())
+    h.update("|".join(str(c) for c in panel.codes).encode("utf-8"))
+    for f in ("open", "high", "low", "close", "volume"):
+        arr = getattr(panel, f, None)
+        if arr is None or not hasattr(arr, "columns"):
+            h.update(f"<missing:{f}>".encode("utf-8"))
+            continue
+        a = arr.reindex(index=idx, columns=list(panel.codes)).to_numpy(dtype="float64")
+        nan = np.isnan(a)
+        h.update(nan.tobytes())                                # NaN 的位置单独入账
+        h.update(np.nan_to_num(a, nan=0.0, posinf=0.0, neginf=0.0).tobytes())
+    return h.hexdigest()
+
+
+def _count_rows(path: str) -> int:
+    with open(path, "rb") as fh:
+        return max(sum(1 for _ in fh) - 1, 0)
+
+
+def _check_manifest_consistency(panel: Panel, v: str) -> list:
+    """manifest / sidecar metadata / 实际 CSV / sha256 / 行数 必须互相印证。
+
+    历史版本条目可能是更早的实现写的、没有 `version` 字段。只要它的行数与
+    sha256 能跟实际文件对上，就说明文件本身没被动过，缺的只是元数据；
+    这种情况下补写 `version` 后重写 manifest，而不是把整个版本判死。
+    行数/sha256/文件缺失等真实不一致仍然阻断。
+    """
+    blocking = []
+    m = read_manifest(v)
+    entries = m.get("codes") or {}
+    bad_codes = set()
+    repairs = []
+    for code in panel.codes:
+        meta = read_meta(v, code)
+        entry = entries.get(code)
+        if not meta:
+            blocking.append(f"{code} 在版本 {v} 里没有 metadata")
+            bad_codes.add(code)
+        elif meta.get("version") and meta["version"] != v:
+            blocking.append(f"{code} metadata 版本 {meta['version']} != Panel 版本 {v}")
+            bad_codes.add(code)
+        if not entry:
+            blocking.append(f"{code} 不在版本 {v} 的 manifest 记录里")
+            bad_codes.add(code)
+            continue
+        p = csv_path(v, code)
+        if not os.path.exists(p):
+            blocking.append(f"{code} manifest 有记录但文件不存在：{p}")
+            bad_codes.add(code)
+            continue
+        rows = _count_rows(p)
+        sha = _sha256_file(p)
+        if int(entry.get("rows", -1)) != rows:
+            blocking.append(
+                f"{code} manifest 行数 {entry.get('rows')} != 实际 {rows}（版本 {v} 文件被改过？）")
+            bad_codes.add(code)
+        if entry.get("sha256") != sha:
+            blocking.append(f"{code} manifest sha256 与实际文件不一致（版本 {v}）")
+            bad_codes.add(code)
+        if meta:
+            if meta.get("rows") is not None and int(meta["rows"]) != rows:
+                blocking.append(f"{code} metadata 行数 {meta['rows']} != 实际 {rows}")
+                bad_codes.add(code)
+            if meta.get("sha256") and meta["sha256"] != sha:
+                blocking.append(f"{code} metadata sha256 与实际文件不一致")
+                bad_codes.add(code)
+        # 版本字段：缺失可补写（文件已被证明一致），写成别的版本才是真冲突
+        ver_in_entry = entry.get("version")
+        if ver_in_entry is not None and ver_in_entry != v:
+            blocking.append(f"{code} manifest 记录版本 {ver_in_entry} != {v}")
+            bad_codes.add(code)
+        elif ver_in_entry is None and code not in bad_codes:
+            repairs.append(code)
+
+    if repairs:
+        for code in repairs:
+            entries[code]["version"] = v
+            side = meta_path(v, code)
+            if os.path.exists(side):
+                with open(side, "r", encoding="utf-8") as fh:
+                    sm = json.load(fh)
+                if not sm.get("version"):
+                    sm["version"] = v
+                    _atomic_write_text(side, json.dumps(sm, ensure_ascii=False, indent=2) + "\n")
+        m["codes"] = entries
+        write_manifest(v, m)
+    return blocking
+
+
 def validate_panel(panel: Panel, raise_on_blocking: bool = True) -> dict:
     """统一的数据质量分级入口。
 
@@ -818,18 +972,10 @@ def validate_panel(panel: Panel, raise_on_blocking: bool = True) -> dict:
         blocking += b
         warnings += w
 
-    # 版本一致性：只有真实存在的版本目录才校验（测试里的合成面板用 version="test"）
+    # 版本一致性：manifest、sidecar metadata、实际文件、sha256、行数必须互相印证
     v = getattr(panel, "version", None)
     if v and v in list_versions():
-        m = read_manifest(v)
-        if m.get("sealed") and v != current_version():
-            pass  # 只读历史版本是合法的
-        for code in panel.codes:
-            meta = read_meta(v, code)
-            if not meta:
-                blocking.append(f"{code} 在版本 {v} 里没有 metadata")
-            elif meta.get("version") and meta["version"] != v:
-                blocking.append(f"{code} metadata 版本 {meta['version']} != Panel 版本 {v}")
+        blocking += _check_manifest_consistency(panel, v)
 
     # 并集日历里该标的存续期内的缺失日：白名单内算 warning，未登记也要报出来
     for code, info in _panel_missing(panel).items():
@@ -850,12 +996,13 @@ def validate_panel(panel: Panel, raise_on_blocking: bool = True) -> dict:
     panel.warnings = list(warnings)
     panel.validation = {"blocking": list(blocking), "warnings": list(warnings)}
     panel._validation_done = True
+    # 校验结果的「有效期」绑在数据指纹上：内容一变，指纹就对不上，必须重新校验
+    panel._validation_fingerprint = panel_fingerprint(panel)
 
     if blocking and raise_on_blocking:
         raise PanelValidationError(
             "数据存在必须阻断的问题，拒绝生成回测结果：\n  " + "\n  ".join(blocking))
     return panel.validation
-    return panel
 ```
 
 ## B. 回测引擎
@@ -969,10 +1116,18 @@ def capacity_shares(volume_hands: float, costs: Costs) -> int:
 
 
 def _ensure_valid(panel) -> None:
-    """正式回测入口的数据质量闸门：有 blocking 问题直接抛异常（R3）。"""
-    if getattr(panel, "_validation_done", False):
+    """正式回测入口的数据质量闸门：有 blocking 问题直接抛异常（R3）。
+
+    P0-4.1 / R3：不能只看 `_validation_done` 这个布尔值——校验完再把 DataFrame
+    改坏，布尔值仍然是 True。这里重算内容指纹，和校验时记下的指纹比：
+      * 一致  -> 数据没变，可以直接复用上次结果；
+      * 不一致 -> 重新完整校验（坏数据照样会被挡下）。
+    """
+    from .datastore import panel_fingerprint, validate_panel
+    done = bool(getattr(panel, "_validation_done", False))
+    fp = panel_fingerprint(panel)
+    if done and getattr(panel, "_validation_fingerprint", None) == fp:
         return
-    from .datastore import validate_panel
     validate_panel(panel, raise_on_blocking=True)
 
 
@@ -1241,6 +1396,20 @@ def _metrics_between(equity: pd.Series, start, end) -> dict:
     return metrics.perf(eq)
 
 
+def _fold_metrics(seg: pd.Series, base: float) -> dict:
+    """分折指标（P0-4.1 / R5）：把「测试期前一日净值」作为起点接进序列。
+
+    直接 `perf(seg / seg.iloc[0])` 会让 `pct_change()` 丢掉样本外第一天的收益，
+    夏普/索提诺/回撤全部少算一天。这里把 base 作为前一日净值拼进去：
+      base -> 第一天收盘 -> 第二天收盘 -> ...
+    这样首日收益被且只被计入一次，回撤也从真实的初始净值起算。
+    """
+    seg = seg.astype(float)
+    prior = pd.DatetimeIndex([seg.index[0] - pd.Timedelta(days=1)])
+    eq = pd.concat([pd.Series([float(base)], index=prior), seg])
+    return metrics.perf(eq / float(base))
+
+
 def optimize(panel, strat: Strategy, costs, capital=1_000_000.0, metric="夏普",
              eval_from=None, eval_to=None, strict: bool = False):
     """样本内按指标挑最优参数。
@@ -1253,8 +1422,10 @@ def optimize(panel, strat: Strategy, costs, capital=1_000_000.0, metric="夏普"
     """
     rows = []
     failures: list[dict] = []
+    n_skipped = 0
     for p in iter_grid(strat.grid):
         if strat.name == "ma_cross" and p["fast"] >= p["slow"]:
+            n_skipped += 1
             continue
         try:
             res = backtest(panel, strat.fn, p, costs, capital)
@@ -1276,10 +1447,12 @@ def optimize(panel, strat: Strategy, costs, capital=1_000_000.0, metric="夏普"
                      "最大回撤": m["最大回撤"], "年化换手": m["年化换手"]})
     if not rows:
         tbl = pd.DataFrame()
-        tbl.attrs.update({"failures": failures, "n_ok": 0, "n_fail": len(failures)})
+        tbl.attrs.update({"failures": failures, "n_ok": 0, "n_fail": len(failures),
+                          "n_skipped": n_skipped, "n_total": n_skipped + len(failures)})
         return None, float("-inf"), tbl
     tbl = pd.DataFrame(rows).sort_values(metric, ascending=False).reset_index(drop=True)
-    tbl.attrs.update({"failures": failures, "n_ok": len(rows), "n_fail": len(failures)})
+    tbl.attrs.update({"failures": failures, "n_ok": len(rows), "n_fail": len(failures),
+                      "n_skipped": n_skipped, "n_total": len(rows) + len(failures) + n_skipped})
     best = {}
     for k in strat.grid:
         v = tbl.iloc[0][k]
@@ -1326,6 +1499,16 @@ def _plan(panel, strat, costs, capital, train_years, min_train_years,
             continue  # 起点没有足够预热数据
 
         fails = 0
+        fold_failures: list[dict] = []
+        record = {
+            "测试年": y,
+            "train_start": str(tr_start.date()),
+            "train_end": str(tr_end.date()),
+            "total_combinations": 0,
+            "successful_combinations": 0,
+            "failed_combinations": 0,
+            "skipped_combinations": 0,
+        }
         if params_for_year is not None:
             params = dict(params_for_year(y))
             is_metric = float("nan")
@@ -1335,12 +1518,30 @@ def _plan(panel, strat, costs, capital, train_years, min_train_years,
             params, is_metric, tbl = optimize(pan_tr, strat, costs, capital,
                                               eval_from=tr_start, eval_to=tr_end,
                                               strict=strict)
-            fails = int(tbl.attrs.get("n_fail", 0)) if tbl is not None else 0
+            attrs = dict(tbl.attrs) if tbl is not None else {}
+            fails = int(attrs.get("n_fail", 0))
+            record.update({
+                "total_combinations": int(attrs.get("n_total", 0)),
+                "successful_combinations": int(attrs.get("n_ok", 0)),
+                "failed_combinations": int(attrs.get("n_fail", 0)),
+                "skipped_combinations": int(attrs.get("n_skipped", 0)),
+            })
+            # 每折的失败记录单独留存（带上折年份与训练窗），绝不与别的折合并或覆盖
+            fold_failures = [{
+                "fold_year": y,
+                "train_start": record["train_start"],
+                "train_end": record["train_end"],
+                "params": dict(f.get("params") or {}),
+                "status": "failed",
+                "exception_type": f.get("type"),
+                "exception_message": f.get("message"),
+            } for f in (attrs.get("failures") or [])]
         if params is None:
             continue
         plan.append({"year": y, "train_start": tr_start, "test_start": te_start,
                      "test_end": te_end, "params": params, "is_metric": is_metric,
-                     "n_failed": fails})
+                     "n_failed": fails, "failures": fold_failures,
+                     "failure_record": record})
     return plan
 
 
@@ -1366,7 +1567,9 @@ def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
                 "folds": pd.DataFrame(), "trades": pd.DataFrame(),
                 "stability": pd.DataFrame(), "full_best": None,
                 "full_metric": float("-inf"), "full_table": pd.DataFrame(),
-                "optimize_failures": [], "plan": plan}
+                "optimize_failures": [], "optimize_summary": pd.DataFrame(),
+                "full_optimize_failures": [], "full_optimize_summary": {},
+                "plan": plan}
 
     first_te = plan[0]["test_start"]
     k0 = int(idx.searchsorted(first_te))
@@ -1393,7 +1596,7 @@ def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
     cash = res.cash.reindex(eq.index)
     pos = res.positions.reindex(eq.index)
 
-    folds, pieces, trades_all = [], [], []
+    folds, trades_all = [], []
     for p in plan:
         in_year = (eq.index >= p["test_start"]) & (eq.index <= p["test_end"])
         seg = eq[in_year]
@@ -1404,14 +1607,12 @@ def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
         base = float(eq.loc[base_date]) if base_date is not None else float(capital)
         if base <= 0:
             continue
-        eq_fold = seg / base
-        m = metrics.perf(eq_fold)
-        pieces.append(eq_fold)
+        m = _fold_metrics(seg, base)          # R5：首日收益必须进指标
 
         fails = int(p["n_failed"])
         row = {"测试年": p["year"], **p["params"],
                "样本内夏普": round(float(p["is_metric"]), 3) if np.isfinite(p["is_metric"]) else None,
-               "样本外收益": round(float(seg.iloc[-1] / base - 1), 4),
+               "样本外收益": round(float(m.get("累计收益", float("nan"))), 4),
                "样本外夏普": round(float(m["夏普"]), 3) if m.get("夏普") is not None else None,
                "样本外回撤": round(float(m["最大回撤"]), 4),
                "起始日期": seg.index[0].date(), "期末日期": seg.index[-1].date(),
@@ -1419,6 +1620,8 @@ def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
                "期末现金": float(cash.loc[seg.index[-1]]),
                "起始持仓数": float(pos.loc[base_date].sum()) if base_date is not None else 0.0,
                "期末持仓数": float(pos.loc[seg.index[-1]].sum()),
+               "参与组合数": int(p["failure_record"]["total_combinations"]),
+               "成功组合数": int(p["failure_record"]["successful_combinations"]),
                "失败组合数": fails}
         folds.append(row)
 
@@ -1432,12 +1635,25 @@ def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
     oos = eq
     trades = pd.concat(trades_all, ignore_index=True) if trades_all else pd.DataFrame()
     full_best, full_metric, full_tbl = optimize(panel, strat, costs, capital)
+    full_attrs = dict(full_tbl.attrs) if full_tbl is not None else {}
     fdf = pd.DataFrame(folds)
+    # P0-4.1 / R7：折级失败记录各自独立，和「全样本优化」分开暴露，互不覆盖
+    fold_failures = [f for p in plan for f in p.get("failures", [])]
+    summary = pd.DataFrame([p["failure_record"] for p in plan])
     return {"oos_equity": oos, "oos_cash": cash, "oos_positions": pos,
             "folds": fdf, "trades": trades,
             "full_best": full_best, "full_metric": full_metric, "full_table": full_tbl,
             "stability": stability(fdf, strat.grid),
-            "optimize_failures": list(full_tbl.attrs.get("failures", []) or []),
+            "optimize_failures": fold_failures,
+            "optimize_summary": summary,
+            "full_optimize_failures": [{"scope": "full", **f} for f in
+                                       (full_attrs.get("failures") or [])],
+            "full_optimize_summary": {
+                "total_combinations": int(full_attrs.get("n_total", 0)),
+                "successful_combinations": int(full_attrs.get("n_ok", 0)),
+                "failed_combinations": int(full_attrs.get("n_fail", 0)),
+                "skipped_combinations": int(full_attrs.get("n_skipped", 0)),
+            },
             "plan": plan}
 ```
 
@@ -1805,6 +2021,9 @@ def main():
                 "folds": wf["folds"], "best": wf["full_best"], "cmp": cmp_,
                 "stability": wf.get("stability"), "window": cmp_.window,
                 "failures": wf.get("optimize_failures") or [],
+                "opt_summary": wf.get("optimize_summary"),
+                "full_failures": wf.get("full_optimize_failures") or [],
+                "full_summary": wf.get("full_optimize_summary") or {},
             }
             if len(oos):
                 oos_by_strat.setdefault(name, {})[code] = norm(oos)
@@ -1944,7 +2163,7 @@ def main():
     stab_df = pd.DataFrame(st_rows)
 
     # 账户连续性核对：每折「期末现金/持仓」与下一折「起始现金/持仓」必须严格相等
-    cont_rows, fail_rows = [], []
+    cont_rows, fail_rows, opt_rows = [], [], []
     for (code, key), r in results.items():
         if key == "buy_hold" or r["folds"] is None or not len(r["folds"]):
             continue
@@ -1966,10 +2185,24 @@ def main():
             })
         for fail in (r.get("failures") or []):
             fail_rows.append({"标的": names.get(code, code), "策略": r["label"],
-                              "参数": str(fail.get("params")), "类型": fail.get("type"),
-                              "原因": str(fail.get("message"))[:120]})
+                              "折年份": fail.get("fold_year"),
+                              "训练期": f"{fail.get('train_start')} ~ {fail.get('train_end')}",
+                              "参数": str(fail.get("params")), "状态": fail.get("status"),
+                              "异常类型": fail.get("exception_type"),
+                              "原因": str(fail.get("exception_message"))[:120]})
+        s = r.get("opt_summary")
+        if s is not None and len(s):
+            for _, x in s.iterrows():
+                opt_rows.append({"标的": names.get(code, code), "策略": r["label"],
+                                 "折年份": int(x["测试年"]),
+                                 "训练期": f"{x['train_start']} ~ {x['train_end']}",
+                                 "参与组合数": int(x["total_combinations"]),
+                                 "成功组合数": int(x["successful_combinations"]),
+                                 "失败组合数": int(x["failed_combinations"]),
+                                 "跳过组合数": int(x["skipped_combinations"])})
     cont_df = pd.DataFrame(cont_rows)
     fail_df = pd.DataFrame(fail_rows)
+    opt_df = pd.DataFrame(opt_rows)
     breaks = int((cont_df["现金衔接"] == "断点").sum() + (cont_df["持仓衔接"] == "断点").sum()) if len(cont_df) else 0
 
     # ---- HTML ----
@@ -2023,11 +2256,15 @@ def main():
          "note": f"断点 {breaks} 处（应为 0）。起始值取的是「测试年开始前一天收盘」的账户状态，"
                  "所以相邻两折必然严格相等；样本外净值的第一条也是这一天（全现金），"
                  "基准从同一天、同样全现金开始。"},
-        {"heading": "参数优化失败披露（P0-4 / R7）",
-         "text": f"本轮总共 {sum(len(r.get('failures') or []) for r in results.values())} 个参数组合在优化时失败。"
+        {"heading": "参数优化失败披露（P0-4 / P0-4.1 · R7）",
+         "text": f"本轮逐折优化共记录 {int(opt_df['失败组合数'].sum()) if len(opt_df) else 0} 个失败组合。"
                  "旧实现用 `except Exception: continue` 把它们悄悄丢掉，等于在一个不完整的候选集里挑参数；"
-                 "现在每个失败组合的参数、异常类型、原因都在下表，报告也会给出成功/失败数量。",
-         "tables": [("失败的参数组合", report.table_html(fail_df, (), (), ()))] if len(fail_df) else [],
+                 "现在每折不覆盖地留下「折年份 / 训练窗 / 参数 / 异常类型 / 原因」，"
+                 "并单独给出参与、成功、失败、跳过的组合数。全样本优化与逐折优化分开统计，不混用。",
+         "tables": ([("逐折优化计数", report.table_html(opt_df, (), ("参与组合数", "成功组合数",
+                                                                    "失败组合数", "跳过组合数"),
+                                                        ("折年份",)))] if len(opt_df) else [])
+                   + ([("失败的参数组合", report.table_html(fail_df, (), (), ()))] if len(fail_df) else []),
          "note": "失败数为 0 说明本轮所有参数组合都成功算完；非 0 时结论只在「剩下的组合」里成立，必须这样引用。"},
         {"heading": "参数稳定性（审计 S3 的修复）",
          "text": "看「各年取值」就知道样本外为什么失效：同一策略相邻年份选出来的参数经常跳变。"
@@ -2067,6 +2304,9 @@ def main():
         stab_df.to_csv(os.path.join(report.OUT_DIR, "stability.csv"), index=False, encoding="utf-8-sig")
     if len(cont_df):
         cont_df.to_csv(os.path.join(report.OUT_DIR, "continuity.csv"), index=False, encoding="utf-8-sig")
+    if len(opt_df):
+        opt_df.to_csv(os.path.join(report.OUT_DIR, "optimize_summary.csv"), index=False,
+                      encoding="utf-8-sig")
     if len(fail_df):
         fail_df.to_csv(os.path.join(report.OUT_DIR, "optimize_failures.csv"), index=False, encoding="utf-8-sig")
 

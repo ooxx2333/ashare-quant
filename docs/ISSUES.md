@@ -32,6 +32,17 @@
 | R7 | 参数优化吞异常 | `except Exception: continue` 让失败组合静默消失 | ✅ 已关闭 | 记录 `failures` + `strict` 模式 + 报告披露，2 项测试 |
 | R8 | 年化用 `len(净值)/252`，收益间隔实际是 `len-1` | 253 个净值点被当成 253 个收益间隔 | ✅ 已关闭 | `years = len(r)/252`，边界测试 |
 
+## P0-4.1 级（第三轮独立审查，同一分支补充修）
+
+| 编号 | 问题 | 证据 | 状态 | 修复 |
+|---|---|---|---|---|
+| R2.1 | 变更检测只看 OHLC：历史 volume/amount 被源端修正不会开新版本，而引擎有成交量参与率上限 | `_merge()` 只比 `["open","high","low","close"]` | ✅ 已关闭 | `_changed_fields()` 覆盖 6 个字段（价格绝对容差 1e-6、量额相对容差 1e-9、NaN/缺失处理）；`tests/test_p041_data.py` 6 项 |
+| R2.2 | manifest 不能自证：只有版本号，行数/SHA256/实际文件不互相印证 | 旧 `_check_manifest_consistency` 只比 `entry["version"]` | ✅ 已关闭 | 逐标的核对 manifest ↔ sidecar ↔ 实际文件 ↔ sha256 ↔ 行数；旧条目缺 `version` 但文件一致时补写（元数据修复），真实不一致阻断；`test_manifest_frame_metadata_consistency` |
+| R3.1 | 校验结果用布尔缓存，校验后改 DataFrame 可绕过门禁 | `if getattr(panel,"_validation_done",False): return` | ✅ 已关闭 | `panel_fingerprint()`（索引+标的+五字段+NaN 掩码）比对，指纹变了重新校验；`tests/test_p041_validate.py` 4 项，其中改 high<low 后 `engine.run` 必须抛 |
+| R5.1 | 每折指标仍丢首日收益（总体 OOS 已修，折级没修） | 折循环 `eq_fold = seg / base; metrics.perf(eq_fold)` | ✅ 已关闭 | `_fold_metrics(seg, base)` 把「测试期前一日 = base」并入折序列；`tests/test_p041_fold_metrics.py` 5 项手工短序列对账 |
+| R7.1 | 失败记录不完整、且 `optimize_failures` 取全样本而非逐折 | 旧实现只有计数 | ✅ 已关闭 | 逐折记录 `fold_year/train_start/train_end/params/status/exception_type/exception_message`，汇总参与/成功/失败/跳过，全样本与逐折分离；`tests/test_p041_fold_optimize.py` 6 项；`reports/optimize_summary.csv` |
+
+
 ## M 级（未修，不影响当前结论）
 
 | 编号 | 问题 | 影响 | 计划 |

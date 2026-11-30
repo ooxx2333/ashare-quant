@@ -45,6 +45,20 @@ def _metrics_between(equity: pd.Series, start, end) -> dict:
     return metrics.perf(eq)
 
 
+def _fold_metrics(seg: pd.Series, base: float) -> dict:
+    """分折指标（P0-4.1 / R5）：把「测试期前一日净值」作为起点接进序列。
+
+    直接 `perf(seg / seg.iloc[0])` 会让 `pct_change()` 丢掉样本外第一天的收益，
+    夏普/索提诺/回撤全部少算一天。这里把 base 作为前一日净值拼进去：
+      base -> 第一天收盘 -> 第二天收盘 -> ...
+    这样首日收益被且只被计入一次，回撤也从真实的初始净值起算。
+    """
+    seg = seg.astype(float)
+    prior = pd.DatetimeIndex([seg.index[0] - pd.Timedelta(days=1)])
+    eq = pd.concat([pd.Series([float(base)], index=prior), seg])
+    return metrics.perf(eq / float(base))
+
+
 def optimize(panel, strat: Strategy, costs, capital=1_000_000.0, metric="夏普",
              eval_from=None, eval_to=None, strict: bool = False):
     """样本内按指标挑最优参数。
@@ -57,8 +71,10 @@ def optimize(panel, strat: Strategy, costs, capital=1_000_000.0, metric="夏普"
     """
     rows = []
     failures: list[dict] = []
+    n_skipped = 0
     for p in iter_grid(strat.grid):
         if strat.name == "ma_cross" and p["fast"] >= p["slow"]:
+            n_skipped += 1
             continue
         try:
             res = backtest(panel, strat.fn, p, costs, capital)
@@ -80,10 +96,12 @@ def optimize(panel, strat: Strategy, costs, capital=1_000_000.0, metric="夏普"
                      "最大回撤": m["最大回撤"], "年化换手": m["年化换手"]})
     if not rows:
         tbl = pd.DataFrame()
-        tbl.attrs.update({"failures": failures, "n_ok": 0, "n_fail": len(failures)})
+        tbl.attrs.update({"failures": failures, "n_ok": 0, "n_fail": len(failures),
+                          "n_skipped": n_skipped, "n_total": n_skipped + len(failures)})
         return None, float("-inf"), tbl
     tbl = pd.DataFrame(rows).sort_values(metric, ascending=False).reset_index(drop=True)
-    tbl.attrs.update({"failures": failures, "n_ok": len(rows), "n_fail": len(failures)})
+    tbl.attrs.update({"failures": failures, "n_ok": len(rows), "n_fail": len(failures),
+                      "n_skipped": n_skipped, "n_total": len(rows) + len(failures) + n_skipped})
     best = {}
     for k in strat.grid:
         v = tbl.iloc[0][k]
@@ -130,6 +148,16 @@ def _plan(panel, strat, costs, capital, train_years, min_train_years,
             continue  # 起点没有足够预热数据
 
         fails = 0
+        fold_failures: list[dict] = []
+        record = {
+            "测试年": y,
+            "train_start": str(tr_start.date()),
+            "train_end": str(tr_end.date()),
+            "total_combinations": 0,
+            "successful_combinations": 0,
+            "failed_combinations": 0,
+            "skipped_combinations": 0,
+        }
         if params_for_year is not None:
             params = dict(params_for_year(y))
             is_metric = float("nan")
@@ -139,12 +167,30 @@ def _plan(panel, strat, costs, capital, train_years, min_train_years,
             params, is_metric, tbl = optimize(pan_tr, strat, costs, capital,
                                               eval_from=tr_start, eval_to=tr_end,
                                               strict=strict)
-            fails = int(tbl.attrs.get("n_fail", 0)) if tbl is not None else 0
+            attrs = dict(tbl.attrs) if tbl is not None else {}
+            fails = int(attrs.get("n_fail", 0))
+            record.update({
+                "total_combinations": int(attrs.get("n_total", 0)),
+                "successful_combinations": int(attrs.get("n_ok", 0)),
+                "failed_combinations": int(attrs.get("n_fail", 0)),
+                "skipped_combinations": int(attrs.get("n_skipped", 0)),
+            })
+            # 每折的失败记录单独留存（带上折年份与训练窗），绝不与别的折合并或覆盖
+            fold_failures = [{
+                "fold_year": y,
+                "train_start": record["train_start"],
+                "train_end": record["train_end"],
+                "params": dict(f.get("params") or {}),
+                "status": "failed",
+                "exception_type": f.get("type"),
+                "exception_message": f.get("message"),
+            } for f in (attrs.get("failures") or [])]
         if params is None:
             continue
         plan.append({"year": y, "train_start": tr_start, "test_start": te_start,
                      "test_end": te_end, "params": params, "is_metric": is_metric,
-                     "n_failed": fails})
+                     "n_failed": fails, "failures": fold_failures,
+                     "failure_record": record})
     return plan
 
 
@@ -170,7 +216,9 @@ def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
                 "folds": pd.DataFrame(), "trades": pd.DataFrame(),
                 "stability": pd.DataFrame(), "full_best": None,
                 "full_metric": float("-inf"), "full_table": pd.DataFrame(),
-                "optimize_failures": [], "plan": plan}
+                "optimize_failures": [], "optimize_summary": pd.DataFrame(),
+                "full_optimize_failures": [], "full_optimize_summary": {},
+                "plan": plan}
 
     first_te = plan[0]["test_start"]
     k0 = int(idx.searchsorted(first_te))
@@ -197,7 +245,7 @@ def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
     cash = res.cash.reindex(eq.index)
     pos = res.positions.reindex(eq.index)
 
-    folds, pieces, trades_all = [], [], []
+    folds, trades_all = [], []
     for p in plan:
         in_year = (eq.index >= p["test_start"]) & (eq.index <= p["test_end"])
         seg = eq[in_year]
@@ -208,14 +256,12 @@ def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
         base = float(eq.loc[base_date]) if base_date is not None else float(capital)
         if base <= 0:
             continue
-        eq_fold = seg / base
-        m = metrics.perf(eq_fold)
-        pieces.append(eq_fold)
+        m = _fold_metrics(seg, base)          # R5：首日收益必须进指标
 
         fails = int(p["n_failed"])
         row = {"测试年": p["year"], **p["params"],
                "样本内夏普": round(float(p["is_metric"]), 3) if np.isfinite(p["is_metric"]) else None,
-               "样本外收益": round(float(seg.iloc[-1] / base - 1), 4),
+               "样本外收益": round(float(m.get("累计收益", float("nan"))), 4),
                "样本外夏普": round(float(m["夏普"]), 3) if m.get("夏普") is not None else None,
                "样本外回撤": round(float(m["最大回撤"]), 4),
                "起始日期": seg.index[0].date(), "期末日期": seg.index[-1].date(),
@@ -223,6 +269,8 @@ def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
                "期末现金": float(cash.loc[seg.index[-1]]),
                "起始持仓数": float(pos.loc[base_date].sum()) if base_date is not None else 0.0,
                "期末持仓数": float(pos.loc[seg.index[-1]].sum()),
+               "参与组合数": int(p["failure_record"]["total_combinations"]),
+               "成功组合数": int(p["failure_record"]["successful_combinations"]),
                "失败组合数": fails}
         folds.append(row)
 
@@ -236,10 +284,23 @@ def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
     oos = eq
     trades = pd.concat(trades_all, ignore_index=True) if trades_all else pd.DataFrame()
     full_best, full_metric, full_tbl = optimize(panel, strat, costs, capital)
+    full_attrs = dict(full_tbl.attrs) if full_tbl is not None else {}
     fdf = pd.DataFrame(folds)
+    # P0-4.1 / R7：折级失败记录各自独立，和「全样本优化」分开暴露，互不覆盖
+    fold_failures = [f for p in plan for f in p.get("failures", [])]
+    summary = pd.DataFrame([p["failure_record"] for p in plan])
     return {"oos_equity": oos, "oos_cash": cash, "oos_positions": pos,
             "folds": fdf, "trades": trades,
             "full_best": full_best, "full_metric": full_metric, "full_table": full_tbl,
             "stability": stability(fdf, strat.grid),
-            "optimize_failures": list(full_tbl.attrs.get("failures", []) or []),
+            "optimize_failures": fold_failures,
+            "optimize_summary": summary,
+            "full_optimize_failures": [{"scope": "full", **f} for f in
+                                       (full_attrs.get("failures") or [])],
+            "full_optimize_summary": {
+                "total_combinations": int(full_attrs.get("n_total", 0)),
+                "successful_combinations": int(full_attrs.get("n_ok", 0)),
+                "failed_combinations": int(full_attrs.get("n_fail", 0)),
+                "skipped_combinations": int(full_attrs.get("n_skipped", 0)),
+            },
             "plan": plan}

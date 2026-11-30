@@ -105,10 +105,18 @@ def capacity_shares(volume_hands: float, costs: Costs) -> int:
 
 
 def _ensure_valid(panel) -> None:
-    """正式回测入口的数据质量闸门：有 blocking 问题直接抛异常（R3）。"""
-    if getattr(panel, "_validation_done", False):
+    """正式回测入口的数据质量闸门：有 blocking 问题直接抛异常（R3）。
+
+    P0-4.1 / R3：不能只看 `_validation_done` 这个布尔值——校验完再把 DataFrame
+    改坏，布尔值仍然是 True。这里重算内容指纹，和校验时记下的指纹比：
+      * 一致  -> 数据没变，可以直接复用上次结果；
+      * 不一致 -> 重新完整校验（坏数据照样会被挡下）。
+    """
+    from .datastore import panel_fingerprint, validate_panel
+    done = bool(getattr(panel, "_validation_done", False))
+    fp = panel_fingerprint(panel)
+    if done and getattr(panel, "_validation_fingerprint", None) == fp:
         return
-    from .datastore import validate_panel
     validate_panel(panel, raise_on_blocking=True)
 
 
