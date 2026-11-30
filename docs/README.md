@@ -26,6 +26,7 @@
 
 ## 版本与产物
 
+- 远端仓库：`https://github.com/ooxx2333/ashare-quant`（私有），主线 `master`。
 - 代码版本：`quant/`（引擎与评估）、`scripts/`（主流程与验收）、`tests/`（单元测试）。
 - 数据版本：`data/v1`（审计前原始快照，封存）、`data/v2`（当前）；`data/CURRENT` 是指针。
 - 报告：`reports/index.html`（主报告）、`reports/audit.html`（审计）、若干 CSV。
