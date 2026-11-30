@@ -3,7 +3,7 @@
 > 项目的**全部源代码**，按阅读顺序排列，可以整份贴给对话模型。
 > 数据文件（CSV）与图表（PNG）不在里面，见文末清单。
 
-> 代码总量：26 个 Python 文件，4349 行，166 KB
+> 代码总量：26 个 Python 文件，4357 行，167 KB
 
 ## 目录
 
@@ -34,7 +34,7 @@
   - `scripts/audit_windows.py`（94 行）
   - `scripts/make_audit.py`（565 行）
   - `scripts/check_audit_html.py`（25 行）
-  - `scripts/make_code_dump.py`（281 行）
+  - `scripts/make_code_dump.py`（289 行）
 - **G. 单元测试**
   - `tests/conftest.py`（41 行）
   - `tests/test_metrics_yearly.py`（94 行）
@@ -3815,7 +3815,7 @@ for m in re.finditer(r'<h2>(.*?)</h2>', h):
 ```
 
 ### scripts/make_code_dump.py
-```python
+````python
 """把项目源码导出成 Markdown，方便整段贴给不能收附件的对话模型。
 
 三档，按对方能吃的上下文大小选：
@@ -4005,6 +4005,13 @@ def _selected(groups: list[str]) -> list[tuple[str, list[str]]]:
     return picked
 
 
+def _fence(src: str) -> str:
+    """源码里若含 ``` 会提前结束围栏，所以围栏要比源码里最长的反引号串更长。"""
+    import re
+    longest = max((len(r) for r in re.findall(r"`+", src)), default=0)
+    return "`" * max(3, longest + 1)
+
+
 def emit(groups: list[tuple[str, list[str]]]):
     parts, toc, inventory = [], [], []
     nfiles = nlines = 0
@@ -4022,8 +4029,9 @@ def emit(groups: list[tuple[str, list[str]]]):
             nlines += lines
             toc.append(f"  - `{rel}`（{lines} 行）")
             inventory.append(f"- `{rel}` — {lines} 行，{len(src) / 1024:.1f} KB")
+            fence = _fence(src)
             parts.append(f"\n### {rel}\n")
-            parts.append(f"```{_lang(rel)}\n{src.rstrip()}\n```\n")
+            parts.append(f"{fence}{_lang(rel)}\n{src.rstrip()}\n{fence}\n")
     return "".join(parts), toc, inventory, nfiles, nlines
 
 
@@ -4097,7 +4105,7 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-```
+````
 
 ## G. 单元测试
 
@@ -4572,7 +4580,7 @@ docs/CODE_*.md                  本文件所在位置（三档代码包）
 
 ### Git（master 主线）
 ```
-5d89ee5  docs: 建立项目管理结构（STATUS/ROADMAP/ISSUES/DECISIONS/CHANGELOG）
+fa31531  docs: 建立项目管理结构（STATUS/ROADMAP/ISSUES/DECISIONS/CHANGELOG）
 e4f5336  docs: export source as three-tier markdown for external review
 eb76dfe  P0 supplement: own-window comparison, keep flat folds, stable data cache, pytest suite
 df5495f  chore: .gitattributes 禁止换行符转换，保证数据版本 SHA256 可复现

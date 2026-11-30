@@ -187,6 +187,13 @@ def _selected(groups: list[str]) -> list[tuple[str, list[str]]]:
     return picked
 
 
+def _fence(src: str) -> str:
+    """源码里若含 ``` 会提前结束围栏，所以围栏要比源码里最长的反引号串更长。"""
+    import re
+    longest = max((len(r) for r in re.findall(r"`+", src)), default=0)
+    return "`" * max(3, longest + 1)
+
+
 def emit(groups: list[tuple[str, list[str]]]):
     parts, toc, inventory = [], [], []
     nfiles = nlines = 0
@@ -204,8 +211,9 @@ def emit(groups: list[tuple[str, list[str]]]):
             nlines += lines
             toc.append(f"  - `{rel}`（{lines} 行）")
             inventory.append(f"- `{rel}` — {lines} 行，{len(src) / 1024:.1f} KB")
+            fence = _fence(src)
             parts.append(f"\n### {rel}\n")
-            parts.append(f"```{_lang(rel)}\n{src.rstrip()}\n```\n")
+            parts.append(f"{fence}{_lang(rel)}\n{src.rstrip()}\n{fence}\n")
     return "".join(parts), toc, inventory, nfiles, nlines
 
 
