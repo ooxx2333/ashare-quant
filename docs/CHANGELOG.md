@@ -1,0 +1,43 @@
+# CHANGELOG
+
+按提交记录，与 `git log` 对齐。时间均为本地时区（Asia/Shanghai）。
+每条都写「为什么」而不只是「改了什么」——半年后回来看，动机比 diff 重要。
+
+## 2026-11-30
+
+### `e4f5336` docs: 把源码导出成三档 Markdown，方便贴给外部模型
+- 免费版对话模型吃不下附件和全文；按 8k / 28k / 79k tokens 三档导出（`CODE_DIGEST/CORE/ALL.md`）。
+- 三份都自带「项目背景」与「已知局限」，单独贴也能被读懂。生成器 `scripts/make_code_dump.py`。
+
+### `eb76dfe` P0 supplement: 自有窗口口径、保留整年空仓折、数据缓存稳定、pytest
+- **窗口口径**：报告主表基准 4.19%、验收 4.71%、全样本 6.51% 三个数字互相矛盾。对账后确认都对，
+  错的是没说窗口：`single()` 保留并集日历，上市前 NaN 空行把「预热 250 天」的检查凑满。
+  → `compare.own()` 按标的自身有效区间裁剪。副作用：三只 ETF 窗口不同（2017/2018/2016 起），新增 `reports/windows.csv` 逐项核对。
+- **整年空仓折**：`ret.std() == 0` 就 `continue`，510500 唐奇安 2018 年整年空仓被丢掉（2160→1917 天）。
+  空仓是真实结果，不能当异常。
+- **数据缓存**：`requested_beg` 未归一，每跑一次都重下、`downloaded_at` 每次变。修完 `data/v2` 保持字节不变。
+- **测试**：项目内 `.pystdeps` 装 pytest 9.2.0（pip 被沙箱挡），新增 16 项单元测试。
+
+### `df5495f` chore: `.gitattributes` 禁止换行符转换
+- 本地 `core.autocrlf=true` 会把 checkout 的 CSV 改成 CRLF，导致 SHA256 与 manifest 不符、
+  `verify=True` 直接抛 `DataIntegrityError`。设 `* -text`。
+
+### `23fb7a5` P0: 数据层版本化 / 基准同窗口 / 滚动样本外修复
+- S2 → `quant/datastore.py`：`data/v1..vN`、metadata、SHA256、区间自动补齐、显式异常、完整性检查。
+  原有 `data/bars/` 冻结为 v1，复制出可写的 v2。510300 补齐到 3525 行（正好 150 个交易日）。
+- S1 → `quant/compare.py`：同窗口/同资金/同成本/同数据版本/同有效交易日重跑基准。
+- S3 → `quant/walkforward.py`：`optimize(eval_from/eval_to)` 只在训练窗口打分；折间按日收益连乘。
+- 验收脚本 3 个，共 62 项。
+
+## 2026-11-29
+
+### `b47765a` docs: README 置顶「三处已知偏差」并指向 AUDIT.md
+- 审计结论不能只躺在报告里，README 第一屏就要让人看见「哪些数字不可信」。
+
+### `5283138` 第一阶段审计报告
+- 4 个只读探针（`scripts/audit_data.py` / `audit_engine.py` / `audit_walkforward.py` / `audit_baseline.py`），
+  产出 `AUDIT.md`（10 节）与 `reports/audit.html`。
+- 结论：引擎无未来函数；数据层、基准口径、参数选择三处严重问题；统计功效不足是结构性限制。
+
+### `bf64741` baseline: 审计前的原始版本
+- 冻结起点。后续所有改动都能和它 diff。

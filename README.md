@@ -2,6 +2,11 @@
 
 一个**能立刻跑起来、且不骗人**的 A股日频研究框架。目标不是找到赚钱策略，而是先把"怎么判断一个策略是不是假的"这套流程搭好——没有这个，后面所有自动化都是在把幻觉调度得更有规律。
 
+> **项目管理入口：[docs/README.md](docs/README.md)**
+> 当前状态 [docs/STATUS.md](docs/STATUS.md)｜路线图 [docs/ROADMAP.md](docs/ROADMAP.md)｜
+> 问题台账 [docs/ISSUES.md](docs/ISSUES.md)｜决策记录 [docs/DECISIONS.md](docs/DECISIONS.md)｜
+> 变更史 [docs/CHANGELOG.md](docs/CHANGELOG.md)｜审计报告 [docs/AUDIT.md](docs/AUDIT.md)
+
 ## 30 秒跑通
 
 ```powershell
@@ -33,7 +38,7 @@ $env:PYTHONPATH = "$PWD\.pystdeps"
 
 ## 审计发现的问题与 P0 修复
 
-第一阶段只读审计（`AUDIT.md` / `reports/audit.html`，commit `5283138`）抓到三个严重问题；
+第一阶段只读审计（[docs/AUDIT.md](docs/AUDIT.md) / `reports/audit.html`，commit `5283138`）抓到三个严重问题；
 P0 阶段（分支 `fix/p0-infrastructure`）已全部修掉，并各自配了可复现的验收脚本：
 
 | 编号 | 问题（修复前） | 修复后 | 验收 |
@@ -64,7 +69,7 @@ P0 阶段（分支 `fix/p0-infrastructure`）已全部修掉，并各自配了�
 
 引擎本身（时序、成交价、整手、涨跌停、停牌、流动性、费用）经 15 项语义探针验证无未来函数。
 
-**仍然没修的一般问题**（见 `AUDIT.md` M 表）：夏普默认 `rf=0`（会高估约 0.08）；
+**仍然没修的一般问题**（见 [docs/ISSUES.md](docs/ISSUES.md) M 表）：夏普默认 `rf=0`（会高估约 0.08）；
 一字板判定不分板块；冲击成本线性；每日只估一次收盘价、不看盘中；ETF 折溢价未建模。
 
 ## 目录
@@ -92,6 +97,8 @@ data/v1,v2/       带版本的日线缓存 + manifest.json（v1 = 修复前的�
 data/CURRENT      当前使用哪个版本
 data/bars/        旧缓存（v1 迁移源，保持原样不动）
 reports/          报告、图片、summary.csv、yearly.csv、compare.csv、stability.csv、windows.csv
+docs/             项目管理：STATUS / ROADMAP / ISSUES / DECISIONS / CHANGELOG / AUDIT
+docs/CODE_*.md    三档源码包（给外部模型看）
 ```
 
 ## 数据版本怎么用
@@ -118,9 +125,9 @@ panel.version                                          # -> "v2"
 
 | 文件 | 大小 | 内容 |
 |---|---|---|
-| `CODE_DIGEST.md` | 21 KB ≈ 8k tokens | 全部模块的类/函数签名、文档字符串首句、关键常量（可一次贴完） |
-| `CODE_CORE.md` | 72 KB ≈ 28k tokens | 数据层 + 引擎 + 策略/评估 + 主流程脚本（适合 32k 上下文） |
-| `CODE_ALL.md` | 209 KB ≈ 79k tokens | 全部源码 + 未入包文件的清单 + Git 历史 |
+| [docs/CODE_DIGEST.md](docs/CODE_DIGEST.md) | 21 KB ≈ 8k tokens | 全部模块的类/函数签名、文档字符串首句、关键常量（可一次贴完） |
+| [docs/CODE_CORE.md](docs/CODE_CORE.md) | 72 KB ≈ 28k tokens | 数据层 + 引擎 + 策略/评估 + 主流程脚本（适合 32k 上下文） |
+| [docs/CODE_ALL.md](docs/CODE_ALL.md) | 209 KB ≈ 79k tokens | 全部源码 + 未入包文件的清单 + Git 历史 |
 
 三份都自带「项目背景」和「已知局限」两段，单独贴也能让对方知道这是什么。
 

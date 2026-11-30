@@ -549,13 +549,15 @@ def to_html(sections):
 
 def main():
     m = md(SECTIONS)
-    with open(os.path.join(ROOT, "AUDIT.md"), "w", encoding="utf-8") as f:
+    docs = os.path.join(ROOT, "docs")
+    os.makedirs(docs, exist_ok=True)
+    with open(os.path.join(docs, "AUDIT.md"), "w", encoding="utf-8", newline="\n") as f:
         f.write(m)
     os.makedirs(REPORTS, exist_ok=True)
     p = os.path.join(REPORTS, "audit.html")
     with open(p, "w", encoding="utf-8") as f:
         f.write(to_html(SECTIONS))
-    print(f"AUDIT.md       {len(m.encode('utf-8')):,} bytes")
+    print(f"docs/AUDIT.md  {len(m.encode('utf-8')):,} bytes")
     print(f"汇报 -> {p}   {os.path.getsize(p):,} bytes")
 
 

@@ -3,7 +3,7 @@
 > 项目的**全部源代码**，按阅读顺序排列，可以整份贴给对话模型。
 > 数据文件（CSV）与图表（PNG）不在里面，见文末清单。
 
-> 代码总量：26 个 Python 文件，4332 行，166 KB
+> 代码总量：26 个 Python 文件，4349 行，166 KB
 
 ## 目录
 
@@ -32,9 +32,9 @@
   - `scripts/audit_walkforward.py`（100 行）
   - `scripts/audit_baseline.py`（79 行）
   - `scripts/audit_windows.py`（94 行）
-  - `scripts/make_audit.py`（563 行）
+  - `scripts/make_audit.py`（565 行）
   - `scripts/check_audit_html.py`（25 行）
-  - `scripts/make_code_dump.py`（266 行）
+  - `scripts/make_code_dump.py`（281 行）
 - **G. 单元测试**
   - `tests/conftest.py`（41 行）
   - `tests/test_metrics_yearly.py`（94 行）
@@ -3769,13 +3769,15 @@ def to_html(sections):
 
 def main():
     m = md(SECTIONS)
-    with open(os.path.join(ROOT, "AUDIT.md"), "w", encoding="utf-8") as f:
+    docs = os.path.join(ROOT, "docs")
+    os.makedirs(docs, exist_ok=True)
+    with open(os.path.join(docs, "AUDIT.md"), "w", encoding="utf-8", newline="\n") as f:
         f.write(m)
     os.makedirs(REPORTS, exist_ok=True)
     p = os.path.join(REPORTS, "audit.html")
     with open(p, "w", encoding="utf-8") as f:
         f.write(to_html(SECTIONS))
-    print(f"AUDIT.md       {len(m.encode('utf-8')):,} bytes")
+    print(f"docs/AUDIT.md  {len(m.encode('utf-8')):,} bytes")
     print(f"汇报 -> {p}   {os.path.getsize(p):,} bytes")
 
 
@@ -3832,6 +3834,7 @@ import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DOCS = os.path.join(ROOT, "docs")
 
 GROUPS = [
     ("A. 数据层", ["quant/data.py", "quant/datastore.py"]),
@@ -3915,15 +3918,14 @@ reports/oos_*.png, overfit.png  净值图（Pillow 手绘）
 ```
 diffs/p0-modules.diff           compare/walkforward/metrics 的完整 diff（355 行）
 README.md                       运行方式、引擎假设、结果解读、已知局限
-AUDIT.md                        第一阶段审计报告（12 节，24 KB）
+docs/                           项目管理：STATUS / ROADMAP / ISSUES / DECISIONS / CHANGELOG
+docs/AUDIT.md                   第一阶段审计报告（12 节）
+docs/CODE_*.md                  本文件所在位置（三档代码包）
 ```
 
-### Git（分支 fix/p0-infrastructure）
+### Git（master 主线）
 ```
-bf64741  基线：审计前的原始版本（未改动）
-23fb7a5  P0: 数据层版本化 / 基准同窗口 / 滚动样本外修复
-df5495f  .gitattributes 禁止换行符转换（保证数据 SHA256 可复现）
-eb76dfe  补充验收：自有窗口口径 / 保留整年空仓折 / 数据缓存稳定 / pytest
+{gitlog}
 ```
 """
 
@@ -4025,14 +4027,29 @@ def emit(groups: list[tuple[str, list[str]]]):
     return "".join(parts), toc, inventory, nfiles, nlines
 
 
+def git_log(n: int = 8) -> str:
+    """取最近的提交，让附录里的历史不会过期。"""
+    import subprocess
+    try:
+        out = subprocess.run(["git", "log", "--pretty=%h  %s", f"-{n}"],
+                             cwd=ROOT, capture_output=True, timeout=10)
+        # 不能让它按 locale（gbk）解码，commit 里有中文
+        text = out.stdout.decode("utf-8", "replace").strip()
+        if text:
+            return text
+    except Exception:
+        pass
+    return "（取不到 git 历史）"
+
+
 def write(name: str, title: str, intro: str, groups, append_appendix: bool):
     body, toc, inventory, nfiles, nlines = emit(groups)
     doc = (f"# {title}\n\n{intro}\n\n"
            f"> 代码总量：{nfiles} 个 Python 文件，{nlines} 行，{len(body) / 1024:.0f} KB\n\n"
            f"## 目录\n\n" + "\n".join(toc) + "\n\n---\n\n" + BACKDROP + "\n---\n" + body)
     if append_appendix:
-        doc += "\n" + APPENDIX
-    path = os.path.join(ROOT, name)
+        doc += "\n" + APPENDIX.replace("{gitlog}", git_log())
+    path = os.path.join(DOCS, name)
     with io.open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(doc)
     chars = len(doc)
@@ -4057,7 +4074,7 @@ def write_digest():
            "> 全部模块的类/函数签名、文档字符串首句与关键常量，不含函数体。适合先整份贴给对方看结构。\n"
            "> 要读实现细节时，再补 `CODE_CORE.md`（引擎与策略）或 `CODE_ALL.md`（全部）。\n\n"
            "## 文件清单\n\n" + "\n".join(rows) + "\n\n---\n\n" + BACKDROP + "\n---\n" + b)
-    path = os.path.join(ROOT, "CODE_DIGEST.md")
+    path = os.path.join(DOCS, "CODE_DIGEST.md")
     with io.open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(doc)
     print(f"{'CODE_DIGEST.md':16s} {len(doc.encode('utf-8')) / 1024:7.1f} KB  "
@@ -4548,13 +4565,19 @@ reports/oos_*.png, overfit.png  净值图（Pillow 手绘）
 ```
 diffs/p0-modules.diff           compare/walkforward/metrics 的完整 diff（355 行）
 README.md                       运行方式、引擎假设、结果解读、已知局限
-AUDIT.md                        第一阶段审计报告（12 节，24 KB）
+docs/                           项目管理：STATUS / ROADMAP / ISSUES / DECISIONS / CHANGELOG
+docs/AUDIT.md                   第一阶段审计报告（12 节）
+docs/CODE_*.md                  本文件所在位置（三档代码包）
 ```
 
-### Git（分支 fix/p0-infrastructure）
+### Git（master 主线）
 ```
-bf64741  基线：审计前的原始版本（未改动）
-23fb7a5  P0: 数据层版本化 / 基准同窗口 / 滚动样本外修复
-df5495f  .gitattributes 禁止换行符转换（保证数据 SHA256 可复现）
-eb76dfe  补充验收：自有窗口口径 / 保留整年空仓折 / 数据缓存稳定 / pytest
+5d89ee5  docs: 建立项目管理结构（STATUS/ROADMAP/ISSUES/DECISIONS/CHANGELOG）
+e4f5336  docs: export source as three-tier markdown for external review
+eb76dfe  P0 supplement: own-window comparison, keep flat folds, stable data cache, pytest suite
+df5495f  chore: .gitattributes 禁止换行符转换，保证数据版本 SHA256 可复现
+23fb7a5  P0: fix data layer, unify benchmark window, repair walk-forward
+b47765a  docs: README 置顶三处已知偏差并指向 AUDIT.md
+5283138  audit: 第一阶段只读审计（4 个探针脚本 + AUDIT.md + reports/audit.html）
+bf64741  baseline: 审计前的原始版本（3 ETF + 3 策略 + 滚动样本外）
 ```

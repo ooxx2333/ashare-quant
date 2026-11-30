@@ -24,9 +24,9 @@
 - `scripts/audit_walkforward.py` — 101 行
 - `scripts/audit_baseline.py` — 80 行
 - `scripts/audit_windows.py` — 95 行
-- `scripts/make_audit.py` — 564 行
+- `scripts/make_audit.py` — 566 行
 - `scripts/check_audit_html.py` — 26 行
-- `scripts/make_code_dump.py` — 267 行
+- `scripts/make_code_dump.py` — 282 行
 - `tests/conftest.py` — 42 行
 - `tests/test_metrics_yearly.py` — 95 行
 - `tests/test_walkforward.py` — 201 行
@@ -423,12 +423,15 @@
 - `L139` **def digest_of(rel: str) -> str**
 - `L180` **def _selected(groups: list[str]) -> list[tuple[str, list[str]]]**
 - `L190` **def emit(groups: list[tuple[str, list[str]]])**
-- `L212` **def write(name: str, title: str, intro: str, groups, append_appendix: bool)**
-- `L227` **def write_digest()**
-- `L251` **def main() -> int**
+- `L212` **def git_log(n: int = 8) -> str**
+  　取最近的提交，让附录里的历史不会过期。
+- `L227` **def write(name: str, title: str, intro: str, groups, append_appendix: bool)**
+- `L242` **def write_digest()**
+- `L266` **def main() -> int**
 
 常量：
 - `ROOT` = `os.path.dirname(os.path.dirname(os.path.abspath(__file__)))`
+- `DOCS` = `os.path.join(ROOT, 'docs')`
 - `GROUPS` （长字符串/模板，略）
 - `CORE_GROUPS` = `['A.', 'B.', 'C.', 'E.']`
 - `CORE_FILES_EXTRA` = `{'scripts/run_backtest.py', 'scripts/smoke.py'}`
