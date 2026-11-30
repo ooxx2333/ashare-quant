@@ -19,7 +19,8 @@ def perf(equity: pd.Series, rf: float = 0.0) -> dict:
         return {}
     r = eq.pct_change().dropna()
     n_days = len(eq)
-    years = n_days / TRADING_DAYS
+    # 年化用「有效收益样本数」：n 个净值只有 n-1 个收益间隔（P0-4 / R8）。
+    years = len(r) / TRADING_DAYS
     total = eq.iloc[-1] / eq.iloc[0] - 1.0
     cagr = (eq.iloc[-1] / eq.iloc[0]) ** (1 / years) - 1.0 if years > 0 else np.nan
     vol = r.std(ddof=1) * np.sqrt(TRADING_DAYS)

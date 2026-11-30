@@ -21,6 +21,7 @@ from .datastore import (  # noqa: F401  对外沿用这几个名字
     DataIntegrityError,
     DataRangeError,
     Panel,
+    PanelValidationError,
     _get_json,
     bars_dir,
     check_frame,
@@ -34,12 +35,14 @@ from .datastore import (  # noqa: F401  对外沿用这几个名字
     read_manifest,
     read_meta,
     secid,
+    validate_panel,
     version_dir,
 )
 
 __all__ = [
-    "Panel", "fetch_bars", "fetch_universe", "load_panel", "secid",
+    "Panel", "fetch_bars", "fetch_universe", "load_panel", "secid", "validate_panel",
     "DataError", "DataFetchError", "DataEmptyError", "DataIntegrityError", "DataRangeError",
+    "PanelValidationError",
     "current_version", "list_versions", "read_manifest", "read_meta", "check_frame",
 ]
 

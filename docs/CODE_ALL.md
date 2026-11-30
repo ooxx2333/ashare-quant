@@ -3,26 +3,26 @@
 > 项目的**全部源代码**，按阅读顺序排列，可以整份贴给对话模型。
 > 数据文件（CSV）与图表（PNG）不在里面，见文末清单。
 
-> 代码总量：26 个 Python 文件，4357 行，167 KB
+> 代码总量：26 个 Python 文件，4896 行，190 KB
 
 ## 目录
 
 - **A. 数据层**
-  - `quant/data.py`（67 行）
-  - `quant/datastore.py`（545 行）
+  - `quant/data.py`（70 行）
+  - `quant/datastore.py`（729 行）
 - **B. 回测引擎**
-  - `quant/engine.py`（158 行）
+  - `quant/engine.py`（223 行）
 - **C. 策略与评估**
   - `quant/strategies.py`（99 行）
-  - `quant/walkforward.py`（159 行）
-  - `quant/compare.py`（148 行）
-  - `quant/metrics.py`（78 行）
+  - `quant/walkforward.py`（245 行）
+  - `quant/compare.py`（156 行）
+  - `quant/metrics.py`（79 行）
 - **D. 报告渲染**
   - `quant/report.py`（263 行）
 - **E. 脚本：主流程与验收**
-  - `scripts/run_backtest.py`（335 行）
+  - `scripts/run_backtest.py`（384 行）
   - `scripts/smoke.py`（36 行）
-  - `scripts/verify_p0_data.py`（215 行）
+  - `scripts/verify_p0_data.py`（217 行）
   - `scripts/verify_p0_compare.py`（91 行）
   - `scripts/verify_p0_walkforward.py`（153 行）
   - `scripts/bootstrap_test_deps.py`（110 行）
@@ -32,14 +32,14 @@
   - `scripts/audit_walkforward.py`（100 行）
   - `scripts/audit_baseline.py`（79 行）
   - `scripts/audit_windows.py`（94 行）
-  - `scripts/make_audit.py`（565 行）
+  - `scripts/make_audit.py`（623 行）
   - `scripts/check_audit_html.py`（25 行）
   - `scripts/make_code_dump.py`（289 行）
 - **G. 单元测试**
-  - `tests/conftest.py`（41 行）
+  - `tests/conftest.py`（102 行）
   - `tests/test_metrics_yearly.py`（94 行）
-  - `tests/test_walkforward.py`（200 行）
-  - `tests/test_compare_window.py`（83 行）
+  - `tests/test_walkforward.py`（218 行）
+  - `tests/test_compare_window.py`（87 行）
 
 ---
 
@@ -95,6 +95,7 @@ from .datastore import (  # noqa: F401  对外沿用这几个名字
     DataIntegrityError,
     DataRangeError,
     Panel,
+    PanelValidationError,
     _get_json,
     bars_dir,
     check_frame,
@@ -108,12 +109,14 @@ from .datastore import (  # noqa: F401  对外沿用这几个名字
     read_manifest,
     read_meta,
     secid,
+    validate_panel,
     version_dir,
 )
 
 __all__ = [
-    "Panel", "fetch_bars", "fetch_universe", "load_panel", "secid",
+    "Panel", "fetch_bars", "fetch_universe", "load_panel", "secid", "validate_panel",
     "DataError", "DataFetchError", "DataEmptyError", "DataIntegrityError", "DataRangeError",
+    "PanelValidationError",
     "current_version", "list_versions", "read_manifest", "read_meta", "check_frame",
 ]
 
@@ -382,6 +385,7 @@ def csv_path(v: str, code: str) -> str:
 def _meta_from_frame(code, df, path, v, requested_beg, requested_end, note="") -> dict:
     return {
         "code": code,
+        "version": v,
         "source": SOURCE,
         "secid": secid(code),
         "fqt": 1,
@@ -479,7 +483,8 @@ def _merge(old: pd.DataFrame | None, new: pd.DataFrame, code: str) -> tuple[pd.D
 
 def fetch_bars(code: str, beg: str = "20100101", end: str = "20500101",
                fqt: int = 1, sid: str | None = None, refresh: bool = False,
-               version: str | None = None, verify: bool = True) -> pd.DataFrame:
+               version: str | None = None, verify: bool = True,
+               allow_new_version: bool = True) -> pd.DataFrame:
     """取日线，返回**该版本内该标的的全部**数据（不是只返回请求区间）。
 
     规则：
@@ -487,7 +492,20 @@ def fetch_bars(code: str, beg: str = "20100101", end: str = "20500101",
       - 缓存不覆盖 -> 下载「缓存∪请求」的并集并合并；
       - 合并时发现历史价格被改写（分红/拆分）-> 自动开新版本，旧版本保留；
       - 任何失败都抛 DataError 的子类，绝不返回残缺数据。
+
+    P0-4（R2）：显式指定 `version` 表示「只读这个版本的快照」——该版本已封存
+    （sealed）时，任何需要补齐/改写的请求一律报错，绝不静默切到 CURRENT。
     """
+    df, _ = _fetch_bars_core(code, beg, end, fqt, sid, refresh, version, verify,
+                             allow_new_version)
+    return df
+
+
+def _fetch_bars_core(code: str, beg: str, end: str, fqt: int = 1, sid: str | None = None,
+                     refresh: bool = False, version: str | None = None,
+                     verify: bool = True, allow_new_version: bool = True):
+    """返回 (数据, 数据实际来自哪个版本)。load_panel 靠第二个返回值做事务式校验。"""
+    pinned = version is not None
     v = version or current_version()
     code = str(code).zfill(6)
     meta = read_meta(v, code)
@@ -510,7 +528,11 @@ def fetch_bars(code: str, beg: str = "20100101", end: str = "20500101",
             need = True
 
     if not need:
-        return have
+        return have, v
+
+    if pinned and read_manifest(v).get("sealed"):
+        raise DataIntegrityError(
+            f"{v} 已封存（sealed），不能补齐或改写 {code}；请改用当前版本或新建版本")
 
     dl_beg = _compact(min(_norm_date(beg) or "", (meta or {}).get("data_beg", "")) or beg)
     dl_end = _compact(max(_norm_date(end) or "", (meta or {}).get("data_end", "")) or end)
@@ -519,6 +541,9 @@ def fetch_bars(code: str, beg: str = "20100101", end: str = "20500101",
 
     target = v
     if changed:
+        if not allow_new_version:
+            raise DataIntegrityError(
+                f"{code} 历史价格被改写 {len(changed)} 天，但当前流程禁止开新版本")
         # 历史价格被改写：绝不能就地覆盖，开新版本继承旧数据再写
         target = _new_version(v, f"前复权重算：{code} 有 {len(changed)} 个交易日价格变化")
         _seal(v)
@@ -529,11 +554,14 @@ def fetch_bars(code: str, beg: str = "20100101", end: str = "20500101",
     _write_version_frame(target, code, merged, beg, end,
                          note=f"改写 {len(changed)} 天" if changed else "")
     if target != v:
-        return load_frame(target, code, verify=verify)
-    return merged
+        return load_frame(target, code, verify=verify), target
+    return merged, v
 
 
 def _write_version_frame(v: str, code: str, df: pd.DataFrame, beg: str, end: str, note: str = ""):
+    m = read_manifest(v)
+    if m.get("sealed"):
+        raise DataIntegrityError(f"{v} 已封存（sealed），拒绝写入 {code}：历史快照不可变")
     p = csv_path(v, code)
     os.makedirs(os.path.dirname(p), exist_ok=True)
     _atomic_write_csv(df, p)
@@ -654,39 +682,198 @@ def _panel_missing(panel: Panel) -> dict:
     return out
 
 
-def load_panel(codes, beg: str = "20100101", end: str = "20500101",
-               refresh: bool = False, version: str | None = None) -> Panel:
-    """把多个标的拼成对齐面板。
-
-    与旧实现的区别：**任何一个标的失败就抛异常**，不再打印「[跳过]」继续。
-    """
-    v = version or current_version()
-    frames, metas, errors = {}, {}, []
-    for c in codes:
-        sid = None
-        if isinstance(c, (tuple, list)):
-            c, sid = c
-        code = str(c).zfill(6)
-        try:
-            frames[code] = fetch_bars(code, beg=beg, end=end, sid=sid,
-                                      refresh=refresh, version=v)
-            metas[code] = read_meta(v, code)
-        except DataError as exc:
-            errors.append(f"{code}: {exc}")
-    if errors:
-        raise DataError("取数失败，拒绝用残缺数据继续：\n  " + "\n  ".join(errors))
-    if not frames:
-        raise DataError("一个标的都没取到")
-
+def _frames_to_panel(frames: dict, v: str) -> Panel:
     names = list(frames)
     out = {}
     for f in ("open", "high", "low", "close", "volume"):
         out[f] = pd.DataFrame({n: frames[n][f] for n in names}).sort_index()
     idx = out["close"].dropna(how="all").index
-    panel = Panel(codes=names, version=v, meta=metas,
-                  **{k: v_.reindex(idx) for k, v_ in out.items()})
-    panel.issues = {c: check_frame(frames[c], c) for c in names}
-    panel.issues.update({f"missing:{k}": val for k, val in _panel_missing(panel).items()})
+    return Panel(codes=names, version=v, meta={c: read_meta(v, c) for c in names},
+                 **{k: v_.reindex(idx) for k, v_ in out.items()})
+
+
+def load_panel(codes, beg: str = "20100101", end: str = "20500101",
+               refresh: bool = False, version: str | None = None,
+               max_reloads: int = 3) -> Panel:
+    """把多个标的拼成对齐面板。
+
+    事务式快照（P0-4 / R2）：
+      * 一个 Panel 里所有标的必须来自**同一个数据版本**；
+      * 加载中途某个标的触发了版本升级（前复权重算）→ 丢弃已加载的，整体用新版本重来；
+      * 重来若干次仍然混版 → 直接报错，绝不返回混合 Panel；
+      * 任一标的失败 → 抛异常，不再打印「[跳过]」继续。
+
+    显式传 `version` 表示只读该版本；该版本封存后需要补齐数据会直接报错。
+    """
+    pinned = version is not None
+    norm = []
+    for c in codes:
+        sid = None
+        if isinstance(c, (tuple, list)):
+            c, sid = c
+        norm.append((str(c).zfill(6), sid))
+    if not norm:
+        raise DataError("一个标的都没取到")
+
+    want = version or current_version()
+    for attempt in range(max_reloads):
+        frames, versions, errors = {}, {}, []
+        for code, sid in norm:
+            try:
+                df, v_used = _fetch_bars_core(code, beg, end, sid=sid, refresh=refresh,
+                                              version=(want if pinned else None))
+            except DataError as exc:
+                errors.append(f"{code}: {exc}")
+                continue
+            frames[code] = df
+            versions[code] = v_used
+        if errors:
+            raise DataError("取数失败，拒绝用残缺数据继续：\n  " + "\n  ".join(errors))
+        distinct = set(versions.values())
+        if len(distinct) == 1:
+            v_used = distinct.pop()
+            if pinned and v_used != want:
+                raise DataIntegrityError(
+                    f"请求的是 {want}，实际读到 {v_used}：历史版本必须只读，不允许静默切换")
+            panel = _frames_to_panel(frames, v_used)
+            validate_panel(panel, raise_on_blocking=True)
+            return panel
+        if pinned:
+            raise DataIntegrityError(
+                f"读取历史版本 {want} 时出现混版：{versions}；已拒绝返回混合数据")
+        # 中途升级了版本：用当前版本整体重来
+        want = current_version()
+    raise DataIntegrityError(
+        f"连续 {max_reloads} 次加载都遇到数据版本变化（{versions}），拒绝返回混合 Panel")
+
+
+# ---------------------------------------------------------------- 校验
+
+class PanelValidationError(DataIntegrityError):
+    """面板存在必须阻断回测的问题。"""
+
+
+def _check_panel_frame(panel: Panel, code: str) -> tuple[list, list]:
+    """返回 (blocking, warnings)。分类原则：错的数据会算错钱 → blocking；已知缺口 → warning。"""
+    need = ("open", "high", "low", "close", "volume")
+    blocking, warnings = [], []
+    for f in need:
+        arr = getattr(panel, f, None)
+        if arr is None or not hasattr(arr, "columns"):
+            blocking.append(f"{code} 面板缺字段 {f}")
+        elif code not in arr.columns:
+            blocking.append(f"{code} 缺列 {f}")
+    if blocking:
+        return blocking, warnings
+
+    close = panel.close[code]
+    span = close.dropna()
+    if not len(span):
+        blocking.append(f"{code} 整个区间没有行情")
+        return blocking, warnings
+
+    df = pd.DataFrame({
+        "open": panel.open[code], "high": panel.high[code],
+        "low": panel.low[code], "close": close, "volume": panel.volume[code],
+    })
+    df = df.reindex(span.index)
+
+    if df.index.has_duplicates:
+        dup = df.index[df.index.duplicated()].unique()
+        blocking.append(f"{code} 重复交易日 {len(dup)} 个（首个 {dup[0].date()}）")
+    if not df.index.is_monotonic_increasing:
+        blocking.append(f"{code} 日期非单调递增")
+
+    for col in ("open", "high", "low", "close"):
+        bad = df[col].isna() | (df[col] <= 0)
+        if bad.any():
+            blocking.append(f"{code} {col} 有 {int(bad.sum())} 个非正/缺失值"
+                            f"（首个 {df.index[bad][0].date()}）")
+    hi_bad = df["high"] < df[["open", "close"]].max(axis=1) - 1e-9
+    lo_bad = df["low"] > df[["open", "close"]].min(axis=1) + 1e-9
+    if hi_bad.any():
+        blocking.append(f"{code} 有 {int(hi_bad.sum())} 天 high < max(open, close)"
+                        f"（首个 {df.index[hi_bad][0].date()}）")
+    if lo_bad.any():
+        blocking.append(f"{code} 有 {int(lo_bad.sum())} 天 low > min(open, close)"
+                        f"（首个 {df.index[lo_bad][0].date()}）")
+
+    vol = df["volume"]
+    neg = vol.isna() | (vol < 0)
+    if neg.any():
+        blocking.append(f"{code} 成交量有 {int(neg.sum())} 个负值/缺失"
+                        f"（首个 {df.index[neg][0].date()}）")
+    zero = vol <= 0
+    if zero.any():
+        warnings.append(f"{code} 有 {int(zero.sum())} 天成交量为 0（按停牌处理）")
+
+    gaps = df.index.to_series().diff().dt.days
+    big = gaps[gaps > 20]
+    if len(big):
+        warnings.append(f"{code} 有 {len(big)} 处缺口 >20 个自然日（最大 {int(big.max())} 天）")
+    return blocking, warnings
+
+
+def validate_panel(panel: Panel, raise_on_blocking: bool = True) -> dict:
+    """统一的数据质量分级入口。
+
+    Blocking（必须阻断）：重复日期、非正价格、OHLC 关系错、缺列、负成交量、
+    版本不一致、单个标的整段无行情。
+    Warnings（记录但继续）：成交量为 0（停牌）、>20 天缺口、白名单内的已知缺失、
+    并集日历里该标的存续期内缺失的日子。
+
+    `raise_on_blocking=True` 时抛 PanelValidationError，并把标的/日期/问题类型写清楚。
+    """
+    blocking, warnings = [], []
+    if panel is None or not len(getattr(panel, "close", [])):
+        blocking.append("面板为空")
+        out = {"blocking": blocking, "warnings": warnings}
+        if raise_on_blocking:
+            raise PanelValidationError("数据不可用于回测：\n  " + "\n  ".join(blocking))
+        return out
+
+    for code in panel.codes:
+        b, w = _check_panel_frame(panel, code)
+        blocking += b
+        warnings += w
+
+    # 版本一致性：只有真实存在的版本目录才校验（测试里的合成面板用 version="test"）
+    v = getattr(panel, "version", None)
+    if v and v in list_versions():
+        m = read_manifest(v)
+        if m.get("sealed") and v != current_version():
+            pass  # 只读历史版本是合法的
+        for code in panel.codes:
+            meta = read_meta(v, code)
+            if not meta:
+                blocking.append(f"{code} 在版本 {v} 里没有 metadata")
+            elif meta.get("version") and meta["version"] != v:
+                blocking.append(f"{code} metadata 版本 {meta['version']} != Panel 版本 {v}")
+
+    # 并集日历里该标的存续期内的缺失日：白名单内算 warning，未登记也要报出来
+    for code, info in _panel_missing(panel).items():
+        if info.get("missing"):
+            n_un = int(info.get("unexpected") or 0)
+            ex = ", ".join(info.get("unexpected_examples") or info.get("examples") or [])
+            if n_un:
+                warnings.append(
+                    f"{code} 存续期内缺失 {info['missing']} 个交易日，其中 {n_un} 个未登记"
+                    f"（例：{ex}）")
+            else:
+                warnings.append(
+                    f"{code} 存续期内缺失 {info['missing']} 个交易日（均在白名单，例：{ex}）")
+
+    panel.issues = {c: list(_check_panel_frame(panel, c)[0] + _check_panel_frame(panel, c)[1])
+                    for c in panel.codes}
+    panel.blocking = list(blocking)
+    panel.warnings = list(warnings)
+    panel.validation = {"blocking": list(blocking), "warnings": list(warnings)}
+    panel._validation_done = True
+
+    if blocking and raise_on_blocking:
+        raise PanelValidationError(
+            "数据存在必须阻断的问题，拒绝生成回测结果：\n  " + "\n  ".join(blocking))
+    return panel.validation
     return panel
 ```
 
@@ -703,11 +890,17 @@ def load_panel(codes, beg: str = "20100101", end: str = "20500101",
   * 一手 100 股，按整手取整
   * 一字板（high==low 且偏离前收 >4.5%）视为无法成交
   * 停牌（当日无价）用最近有效价估值，但不参与交易
-  * T+1：当日买入的份额当日不可卖
+  * T+1：当日买入的份额当日不可卖（`sellable` 显式跟踪）
+  * 单日最多吃掉成交量的 `max_participation`，容量不足一手就一笔都不成交
+
+P0-4（R1/R6）改动：
+  * `run(..., state=...)` 接受上一段回测结束时的账户状态（现金/持仓/可卖/成本价），
+    从该状态继续跑。walk-forward 靠它做到「一个连续账户」，而不是每折从预热期重开。
+  * 成交量容量不足一手时成交 0 股；买入原来没有上限的漏洞一并修掉。
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
@@ -743,11 +936,36 @@ def is_fund(code: str) -> bool:
 
 
 @dataclass
+class AccountState:
+    """账户状态快照。跨折继承靠它：现金、持仓、可卖数量、成本价、最近有效价。"""
+    cash: float
+    shares: np.ndarray
+    sellable: np.ndarray
+    last_px: np.ndarray
+    entry_px: np.ndarray
+
+    @classmethod
+    def flat(cls, n_codes: int, cash: float) -> "AccountState":
+        z = np.zeros(n_codes, dtype=float)
+        return cls(cash=float(cash), shares=z.copy(), sellable=z.copy(),
+                   last_px=z.copy(), entry_px=z.copy())
+
+    def copy(self) -> "AccountState":
+        return AccountState(self.cash, self.shares.copy(), self.sellable.copy(),
+                            self.last_px.copy(), self.entry_px.copy())
+
+    def value(self, prices: np.ndarray) -> float:
+        return float(self.cash + (self.shares * prices).sum())
+
+
+@dataclass
 class Result:
     equity: pd.Series
     positions: pd.DataFrame
     trades: pd.DataFrame
     costs_paid: float
+    cash: pd.Series | None = None
+    state_end: AccountState | None = None
 
 
 def _floor_lot(x: np.ndarray | float, lot: int) -> np.ndarray | int:
@@ -759,13 +977,33 @@ def _floor_lot(x: np.ndarray | float, lot: int) -> np.ndarray | int:
     return int(x // lot) * lot
 
 
+def capacity_shares(volume_hands: float, costs: Costs) -> int:
+    """当日能成交的股数上限。东财 volume 字段单位是「手」=100 股。
+
+    不足一手时返回 0（这是 R6 的核心：容量为 0 绝对不能恢复整笔委托）。
+    """
+    if not np.isfinite(volume_hands) or volume_hands <= 0:
+        return 0
+    return int(_floor_lot(volume_hands * 100.0 * costs.max_participation, costs.lot))
+
+
+def _ensure_valid(panel) -> None:
+    """正式回测入口的数据质量闸门：有 blocking 问题直接抛异常（R3）。"""
+    if getattr(panel, "_validation_done", False):
+        return
+    from .datastore import validate_panel
+    validate_panel(panel, raise_on_blocking=True)
+
+
 def run(panel, target: pd.DataFrame, costs: Costs | None = None,
-        capital: float = 1_000_000.0) -> Result:
+        capital: float = 1_000_000.0, state: AccountState | None = None) -> Result:
     """target: index=交易日, columns=代码, 值=目标权重(0~1)，剩余为现金。
 
     信号在 t 日收盘算出，t+1 开盘执行 —— 用 shift(1) 表达。
+    state: 上一段的账户状态；给了就接着跑，不给就从 `capital` 全现金开始。
     """
     costs = costs or Costs()
+    _ensure_valid(panel)
     cal = panel.close.index
     px_open = panel.open.reindex(cal)
     px_close = panel.close.reindex(cal)
@@ -786,10 +1024,13 @@ def run(panel, target: pd.DataFrame, costs: Costs | None = None,
     V = panel.volume.reindex(cal).to_numpy(float)
 
     n_days, n_codes = O.shape
-    sh = np.zeros(n_codes)
-    cash = float(capital)
-    last_px = np.zeros(n_codes)
+    st = state.copy() if state is not None else AccountState.flat(n_codes, capital)
+    sh, sellable = st.shares, st.sellable
+    cash = float(st.cash)
+    last_px = st.last_px
+    entry_px = st.entry_px
     eq = np.full(n_days, np.nan)
+    cash_hist = np.full(n_days, np.nan)
     pos = np.zeros((n_days, n_codes))
     trades: list[tuple] = []
 
@@ -797,6 +1038,8 @@ def run(panel, target: pd.DataFrame, costs: Costs | None = None,
         o, c, w = O[i], C[i], W[i]
         ok_o = np.isfinite(o) & (o > 0)
         mark = np.where(ok_o, o, last_px)
+        # T+1：今天能卖的只有昨天收盘时已经持有的份额
+        sellable = np.minimum(sellable, sh)
 
         if (w > 0).any() or (sh > 0).any():
             eq_open = cash + float((sh * mark).sum())
@@ -807,17 +1050,20 @@ def run(panel, target: pd.DataFrame, costs: Costs | None = None,
                 tradable = ok_o & ~LK[i] & (V[i] > 0)
 
                 # --- 先卖 ---
-                for j in np.where((tgt_val < cur_val - 1e-9) & tradable & (sh > 0))[0]:
+                for j in np.where((tgt_val < cur_val - 1e-9) & tradable & (sellable > 0))[0]:
                     price = o[j] * (1 - costs.slippage_bps / 1e4)
                     want = (cur_val[j] - tgt_val[j]) / price
-                    qty = min(_floor_lot(want, costs.lot), sh[j])
-                    qty = min(qty, _floor_lot(V[i, j] * 100 * costs.max_participation, costs.lot) or qty)
+                    room = capacity_shares(V[i, j], costs)
+                    if room <= 0:
+                        continue                      # 容量不足一手：不成交
+                    qty = min(_floor_lot(want, costs.lot), int(sellable[j]), room)
                     if qty <= 0:
                         continue
                     amt = qty * price
                     fee = costs.sell_cost(amt, cols[j])
                     cash += amt - fee
                     sh[j] -= qty
+                    sellable[j] -= qty
                     trades.append((cal[i], cols[j], "SELL", qty, price, amt, fee))
 
                 # --- 再买（用卖出后的现金重新算一次权益，避免超买）---
@@ -829,9 +1075,8 @@ def run(panel, target: pd.DataFrame, costs: Costs | None = None,
                         continue
                     want = (tgt_now - sh[j] * price) / price
                     qty = _floor_lot(want, costs.lot)
-                    room = _floor_lot(V[i, j] * 100 * costs.max_participation, costs.lot)
-                    if room > 0:
-                        qty = min(qty, room)
+                    room = capacity_shares(V[i, j], costs)
+                    qty = min(qty, room)              # 容量为 0 时 qty 直接是 0
                     max_qty = _floor_lot(cash / (price * (1 + costs.commission)), costs.lot)
                     qty = min(qty, max_qty)
                     if qty > 0:
@@ -840,18 +1085,25 @@ def run(panel, target: pd.DataFrame, costs: Costs | None = None,
                         if amt + fee <= cash + 1e-9:
                             cash -= amt + fee
                             sh[j] += qty
+                            # 今日买入不进 sellable：T+1
                             trades.append((cal[i], cols[j], "BUY", qty, price, amt, fee))
 
         ok_c = np.isfinite(c) & (c > 0)
         last_px = np.where(ok_c, c, mark)
         eq[i] = cash + float((sh * last_px).sum())
+        cash_hist[i] = cash
         pos[i] = sh
+        # 收盘后：今天持有的全部份额，明天才可卖
+        sellable = sh.copy()
 
     equity = pd.Series(eq, index=cal, name="equity")
     positions = pd.DataFrame(pos, index=cal, columns=cols)
+    cash_s = pd.Series(cash_hist, index=cal, name="cash")
     trades_df = pd.DataFrame(trades, columns=["date", "code", "side", "qty", "price", "amount", "fee"])
     costs_paid = float(trades_df["fee"].sum()) if len(trades_df) else 0.0
-    return Result(equity, positions, trades_df, costs_paid)
+    end = AccountState(cash=float(cash), shares=sh.copy(), sellable=sellable.copy(),
+                       last_px=last_px.copy(), entry_px=entry_px.copy())
+    return Result(equity, positions, trades_df, costs_paid, cash=cash_s, state_end=end)
 ```
 
 ## C. 策略与评估
@@ -964,12 +1216,16 @@ STRATEGIES: dict[str, Strategy] = {
 # -*- coding: utf-8 -*-
 """滚动样本外（walk-forward）：这才是策略能不能上实盘的唯一证据。
 
-审计 S3 修了三处：
-  1. **预热不再污染打分**：挑参数时，指标只在「训练窗口 [tr_start, tr_end]」上算，
-     预热那一段（warm = tr_start - 560 天）只用来把均线喂热，不参与夏普。
-  2. **折与折之间用日收益拼接**：不再 `eq/eq.iloc[0]`（那会把每年第一个交易日的
-     盈亏结构性地抹掉），改成取含预热部分的完整净值、算日收益、跨年复利。
-  3. **参数稳定性单独出表**：记录每年选出什么参数、改了几次、改的频率。
+审计 S3 修了「预热污染打分 / 折间用 eq/eq.iloc[0] 抹掉首日 / 参数稳定性不出表」。
+P0-4（R1/R4/R5/R7）再把「账户」这件事修对：
+
+  * **一个连续账户**：不再是每折从预热期重开一笔资金，而是把每折参数对应的
+    目标权重拼成一条时间轴，一次连续回测 —— 现金、持仓、T+1 可卖数量跨折继承；
+  * **参数生效时点明确**：第 y 年的参数在「测试年前最后一个交易日收盘」产生信号、
+    在「测试年第一个交易日开盘」成交；新参数不可能回头改写历史成交；
+  * **初始基准净值**：样本外序列的第一条是 OOS 开始前一天的账户价值（全现金），
+    这样样本外第一天的收益不会被 pct_change 吃掉；
+  * **优化失败留痕**：失败参数组合记参数/异常类型/原因，成功与失败数量都进报告。
 """
 from __future__ import annotations
 
@@ -991,9 +1247,9 @@ def _slice_panel(panel, start, end):
                        meta=getattr(panel, "meta", {}))
 
 
-def backtest(panel, strat_fn, params, costs, capital=1_000_000.0):
+def backtest(panel, strat_fn, params, costs, capital=1_000_000.0, state=None):
     w = strat_fn(panel, **params)
-    return engine.run(panel, w, costs=costs, capital=capital)
+    return engine.run(panel, w, costs=costs, capital=capital, state=state)
 
 
 def _metrics_between(equity: pd.Series, start, end) -> dict:
@@ -1005,13 +1261,17 @@ def _metrics_between(equity: pd.Series, start, end) -> dict:
 
 
 def optimize(panel, strat: Strategy, costs, capital=1_000_000.0, metric="夏普",
-             eval_from=None, eval_to=None):
+             eval_from=None, eval_to=None, strict: bool = False):
     """样本内按指标挑最优参数。
 
     eval_from/eval_to: 指标计算窗口。传了就在预热后的净值上只截这一段打分，
     避免「3 年训练 + 1.5 年预热」被悄悄当成 4.5 年样本用（审计 S3）。
+
+    strict=False：失败的参数组合跳过，但记在返回表的 `attrs["failures"]` 里，
+    报告必须披露（P0-4 / R7）；strict=True：一有异常立刻抛出。
     """
     rows = []
+    failures: list[dict] = []
     for p in iter_grid(strat.grid):
         if strat.name == "ma_cross" and p["fast"] >= p["slow"]:
             continue
@@ -1021,15 +1281,24 @@ def optimize(panel, strat: Strategy, costs, capital=1_000_000.0, metric="夏普"
                 m = _metrics_between(res.equity, eval_from, eval_to or res.equity.index[-1])
             else:
                 m = metrics.summarize(res.equity, res.trades)
-        except Exception:
+        except Exception as exc:                       # noqa: BLE001
+            if strict:
+                raise
+            failures.append({"params": dict(p), "type": type(exc).__name__,
+                             "message": str(exc)[:300]})
             continue
         if not m or m.get(metric) is None or not np.isfinite(m[metric]):
+            failures.append({"params": dict(p), "type": "NoMetric",
+                             "message": f"{metric} 非有限值或样本不足"})
             continue
         rows.append({**p, metric: m[metric], "年化收益": m["年化收益"],
                      "最大回撤": m["最大回撤"], "年化换手": m["年化换手"]})
     if not rows:
-        return None, float("-inf"), pd.DataFrame()
+        tbl = pd.DataFrame()
+        tbl.attrs.update({"failures": failures, "n_ok": 0, "n_fail": len(failures)})
+        return None, float("-inf"), tbl
     tbl = pd.DataFrame(rows).sort_values(metric, ascending=False).reset_index(drop=True)
+    tbl.attrs.update({"failures": failures, "n_ok": len(rows), "n_fail": len(failures)})
     best = {}
     for k in strat.grid:
         v = tbl.iloc[0][k]
@@ -1058,13 +1327,12 @@ def stability(folds: pd.DataFrame, grid: dict) -> pd.DataFrame:
     return pd.DataFrame(out)
 
 
-def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
-                 train_years=3, min_train_years=2):
-    """逐年滚动。返回 dict(oos_equity, folds, full_best, stability, ...)。"""
+def _plan(panel, strat, costs, capital, train_years, min_train_years,
+          params_for_year, strict):
+    """先决定每折用哪组参数、哪一段是测试期。这些决策只用测试年开始之前的数据。"""
     years = sorted(set(panel.close.index.year))
-    folds, pieces, trades_all = [], [], []
-    level = 1.0
-
+    idx = panel.close.index
+    plan = []
     for y in years:
         train = [yy for yy in years if y - train_years <= yy < y]
         if len(train) < min_train_years:
@@ -1073,53 +1341,123 @@ def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
         tr_end = pd.Timestamp(f"{y - 1}-12-31")
         te_start = pd.Timestamp(f"{y}-01-01")
         te_end = pd.Timestamp(f"{y}-12-31")
-        if (panel.close.index < tr_start).sum() < 250:
+        if (idx < tr_start).sum() < 250:
             continue  # 起点没有足够预热数据
 
-        warm = tr_start - pd.Timedelta(days=WARM_DAYS)  # 只负责把均线喂热，不参与打分
-        pan_tr = _slice_panel(panel, warm, tr_end)
-        params, is_metric, _ = optimize(pan_tr, strat, costs, capital,
-                                        eval_from=tr_start, eval_to=tr_end)
+        fails = 0
+        if params_for_year is not None:
+            params = dict(params_for_year(y))
+            is_metric = float("nan")
+        else:
+            warm = tr_start - pd.Timedelta(days=WARM_DAYS)
+            pan_tr = _slice_panel(panel, warm, tr_end)
+            params, is_metric, tbl = optimize(pan_tr, strat, costs, capital,
+                                              eval_from=tr_start, eval_to=tr_end,
+                                              strict=strict)
+            fails = int(tbl.attrs.get("n_fail", 0)) if tbl is not None else 0
         if params is None:
             continue
+        plan.append({"year": y, "train_start": tr_start, "test_start": te_start,
+                     "test_end": te_end, "params": params, "is_metric": is_metric,
+                     "n_failed": fails})
+    return plan
 
-        pan_te = _slice_panel(panel, warm, te_end)
-        res = backtest(pan_te, strat.fn, params, costs, capital)
 
-        # 日收益 → 跨折复利。用 eq_full.pct_change() 保留该年第一个交易日的盈亏
-        eq_full = res.equity.dropna()
-        ret = eq_full.pct_change()
-        ret = ret.loc[(ret.index >= te_start) & (ret.index <= te_end)]
-        if len(ret.dropna()) < 20:
-            continue  # 该年有效交易日太少（标的不存在/停牌），这一折不成立
-        # 注意：不要因为「全年空仓、日收益全为 0」就丢掉这一折——那是策略的真实结果，
-        # 丢掉它会让样本外窗口少一整年，而且不同策略的窗口就对不齐了（纪律：同窗口才可比）。
+def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
+                 train_years=3, min_train_years=2, params_for_year=None,
+                 strict: bool = False):
+    """逐年滚动的**连续账户**回测。
 
-        eq_fold = level * (1 + ret.fillna(0.0)).cumprod()
+    返回 dict：
+      oos_equity   连续样本外净值（第一条是 OOS 前一天的初始净值 = capital）
+      oos_cash     每日收盘现金（用于验证折间连续）
+      oos_positions 每日收盘持仓
+      folds        每折一行（参数、收益、起止现金/持仓、失败组合数）
+      trades       样本外逐笔成交
+      plan         每折的决策计划（参数与生效窗口）
+    """
+    plan = _plan(panel, strat, costs, capital, train_years, min_train_years,
+                 params_for_year, strict)
+    idx = panel.close.index
+    if not plan:
+        empty = pd.Series(dtype=float)
+        return {"oos_equity": empty, "oos_cash": empty, "oos_positions": pd.DataFrame(),
+                "folds": pd.DataFrame(), "trades": pd.DataFrame(),
+                "stability": pd.DataFrame(), "full_best": None,
+                "full_metric": float("-inf"), "full_table": pd.DataFrame(),
+                "optimize_failures": [], "plan": plan}
+
+    first_te = plan[0]["test_start"]
+    k0 = int(idx.searchsorted(first_te))
+    run_from = idx[k0 - 1] if k0 > 0 else idx[0]   # 初始基准日：全现金那一行
+
+    # 拼一条连续的目标权重时间轴：每折参数的信号窗口 = 测试年首日前一交易日起
+    target = pd.DataFrame(0.0, index=idx, columns=panel.close.columns)
+    for k, p in enumerate(plan):
+        i0 = int(idx.searchsorted(p["test_start"]))
+        sig_start = idx[i0 - 1] if i0 > 0 else idx[0]
+        if k + 1 < len(plan):
+            i1 = int(idx.searchsorted(plan[k + 1]["test_start"]))
+            sig_end = idx[i1 - 1]
+        else:
+            sig_end = idx[-1]
+        w = strat.fn(panel, **p["params"])
+        m = (idx >= sig_start) & (idx <= sig_end)
+        target.loc[m, :] = w.reindex(idx[m], columns=panel.close.columns).to_numpy()
+
+    pan_run = _slice_panel(panel, run_from, idx[-1])
+    res = engine.run(pan_run, target.loc[pan_run.close.index],
+                     costs=costs, capital=capital)
+    eq = res.equity.dropna()
+    cash = res.cash.reindex(eq.index)
+    pos = res.positions.reindex(eq.index)
+
+    folds, pieces, trades_all = [], [], []
+    for p in plan:
+        in_year = (eq.index >= p["test_start"]) & (eq.index <= p["test_end"])
+        seg = eq[in_year]
+        if len(seg) < 20:
+            continue
+        before = eq.index[eq.index < seg.index[0]]
+        base_date = before[-1] if len(before) else None
+        base = float(eq.loc[base_date]) if base_date is not None else float(capital)
+        if base <= 0:
+            continue
+        eq_fold = seg / base
         m = metrics.perf(eq_fold)
         pieces.append(eq_fold)
-        level = float(eq_fold.iloc[-1])
-        if res.trades is not None and len(res.trades):
-            t = res.trades.copy()
-            t["date"] = pd.to_datetime(t["date"])
-            t = t.loc[(t["date"] >= te_start) & (t["date"] <= te_end)]
-            if len(t):
-                trades_all.append(t.assign(折=y))
 
-        row = {"测试年": y, **params,
-               "样本内夏普": round(is_metric, 3),
-               "样本外收益": round(float((1 + ret.fillna(0)).prod() - 1), 4),
-               "样本外夏普": round(m["夏普"], 3) if m.get("夏普") == m.get("夏普") else None,
-               "样本外回撤": round(m["最大回撤"], 4)}
+        fails = int(p["n_failed"])
+        row = {"测试年": p["year"], **p["params"],
+               "样本内夏普": round(float(p["is_metric"]), 3) if np.isfinite(p["is_metric"]) else None,
+               "样本外收益": round(float(seg.iloc[-1] / base - 1), 4),
+               "样本外夏普": round(float(m["夏普"]), 3) if m.get("夏普") is not None else None,
+               "样本外回撤": round(float(m["最大回撤"]), 4),
+               "起始日期": seg.index[0].date(), "期末日期": seg.index[-1].date(),
+               "起始现金": float(cash.loc[base_date]) if base_date is not None else float(capital),
+               "期末现金": float(cash.loc[seg.index[-1]]),
+               "起始持仓数": float(pos.loc[base_date].sum()) if base_date is not None else 0.0,
+               "期末持仓数": float(pos.loc[seg.index[-1]].sum()),
+               "失败组合数": fails}
         folds.append(row)
 
-    oos = pd.concat(pieces).sort_index() if pieces else pd.Series(dtype=float)
+    if res.trades is not None and len(res.trades):
+        t = res.trades.copy()
+        t["date"] = pd.to_datetime(t["date"])
+        t = t.loc[t["date"] >= plan[0]["test_start"]]
+        if len(t):
+            trades_all.append(t.assign(折=t["date"].dt.year))
+
+    oos = eq
     trades = pd.concat(trades_all, ignore_index=True) if trades_all else pd.DataFrame()
     full_best, full_metric, full_tbl = optimize(panel, strat, costs, capital)
     fdf = pd.DataFrame(folds)
-    return {"oos_equity": oos, "folds": fdf, "trades": trades,
+    return {"oos_equity": oos, "oos_cash": cash, "oos_positions": pos,
+            "folds": fdf, "trades": trades,
             "full_best": full_best, "full_metric": full_metric, "full_table": full_tbl,
-            "stability": stability(fdf, strat.grid)}
+            "stability": stability(fdf, strat.grid),
+            "optimize_failures": list(full_tbl.attrs.get("failures", []) or []),
+            "plan": plan}
 ```
 
 ### quant/compare.py
@@ -1252,16 +1590,24 @@ def compare(panel, code: str, label: str, oos_equity: pd.Series,
         return Comparison(code, label, (None, None), capital, ver)
     start, end = eq_s.index[0], eq_s.index[-1]
 
-    # 同窗口基准：同一份数据、同一资金、同一成本、同一有效交易日
+    # 同窗口基准：同一份数据、同一资金、同一成本、同一有效交易日。
+    # eq_s 的第一条是「OOS 开始前一天的账户价值（全现金）」，基准也从同一天、
+    # 同样全现金开始 —— 两边起始账户状态一致（P0-4 / R4）。
     win = trim(sub, start, end)
     b_win = buy_hold(win, costs, capital)
+    if not eq_s.index.equals(b_win.equity.index):
+        raise ValueError(
+            "策略与基准的交易日索引不一致："
+            f"策略 {len(eq_s)} 天（{start.date()}~{end.date()}）、"
+            f"基准 {len(b_win.equity)} 天，不能直接比"
+        )
     # 全样本基准：该标的自身全部历史（已去掉上市前空行），只作参考，不用于比较
     b_full = buy_hold(sub, costs, capital)
 
     return Comparison(
         code=code, label=label, window=(start, end), capital=capital,
         data_version=ver,
-        strat=metrics.summarize(eq_s * capital, trades),  # 乘回资金，换手率才有正确的分母
+        strat=metrics.summarize(eq_s, trades),  # 已是绝对净值，换手率分母直接可用
         bench_window=metrics.summarize(b_win.equity),
         bench_full=metrics.summarize(b_full.equity),
         eq_strat=eq_s,
@@ -1297,7 +1643,8 @@ def perf(equity: pd.Series, rf: float = 0.0) -> dict:
         return {}
     r = eq.pct_change().dropna()
     n_days = len(eq)
-    years = n_days / TRADING_DAYS
+    # 年化用「有效收益样本数」：n 个净值只有 n-1 个收益间隔（P0-4 / R8）。
+    years = len(r) / TRADING_DAYS
     total = eq.iloc[-1] / eq.iloc[0] - 1.0
     cagr = (eq.iloc[-1] / eq.iloc[0]) ** (1 / years) - 1.0 if years > 0 else np.nan
     vol = r.std(ddof=1) * np.sqrt(TRADING_DAYS)
@@ -1654,7 +2001,7 @@ import pandas as pd
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from quant import compare, data, engine, metrics, report, strategies, walkforward
+from quant import compare, data, engine, metrics, pipeline, report, strategies, walkforward
 from quant.engine import Costs
 
 ASSETS = [
@@ -1696,16 +2043,16 @@ def main():
     print(f"== 拉取数据 ==  资金 {args.capital:,.0f}  滑点 {costs.slippage_bps}bp  "
           f"佣金 {costs.commission*1e4:.2f}‱（最低 {costs.min_commission:.0f} 元）  "
           f"股票印花税 {costs.stamp_duty*1e4:.1f}‱ / ETF 免征")
-    panel = data.load_panel([c for c, _ in ASSETS], beg="20100101", refresh=args.refresh)
+    # 正式回测入口：加载 + 数据质量分级。blocking 级问题在这里就会抛异常，
+    # 不会再出现「数据坏了但报告照常生成」（P0-4 / R3）。
+    panel = pipeline.load_checked_panel([c for c, _ in ASSETS], beg="20100101",
+                                        refresh=args.refresh)
     names = dict(ASSETS)
     print(f"   数据版本 {panel.version}   {panel.close.shape[1]} 个标的, "
           f"{panel.close.shape[0]} 个交易日, "
           f"{panel.close.index[0].date()} ~ {panel.close.index[-1].date()}")
-    for c in panel.codes:
-        miss = panel.issues.get(f"missing:{c}", {})
-        if miss.get("unexpected"):
-            print(f"   [警告] {c} 有 {miss['unexpected']} 个白名单外的缺失交易日 "
-                  f"{miss.get('unexpected_examples')}")
+    for w in getattr(panel, "warnings", []):
+        print(f"   [warn] {w}")
 
     strats = list(strategies.STRATEGIES.items())
     if args.quick:
@@ -1737,8 +2084,7 @@ def main():
             # 全样本最优参数的样本内表现（对照过拟合）
             is_res = walkforward.backtest(sub, strat.fn, wf["full_best"], costs, args.capital)
             is_m = metrics.summarize(is_res.equity, is_res.trades)
-            oos_m = (metrics.summarize(oos * args.capital, wf.get("trades"))
-                     if len(oos) > 2 else {})
+            oos_m = (metrics.summarize(oos, wf.get("trades")) if len(oos) > 2 else {})
             cmp_ = compare.compare(panel, code, strat.desc.split("：")[0], oos, costs,
                                    args.capital, trades=wf.get("trades"))
             results[(code, name)] = {
@@ -1746,6 +2092,7 @@ def main():
                 "oos_eq": norm(oos) if len(oos) else pd.Series(dtype=float),
                 "folds": wf["folds"], "best": wf["full_best"], "cmp": cmp_,
                 "stability": wf.get("stability"), "window": cmp_.window,
+                "failures": wf.get("optimize_failures") or [],
             }
             if len(oos):
                 oos_by_strat.setdefault(name, {})[code] = norm(oos)
@@ -1884,6 +2231,35 @@ def main():
                             "跳变率": x["跳变率"]})
     stab_df = pd.DataFrame(st_rows)
 
+    # 账户连续性核对：每折「期末现金/持仓」与下一折「起始现金/持仓」必须严格相等
+    cont_rows, fail_rows = [], []
+    for (code, key), r in results.items():
+        if key == "buy_hold" or r["folds"] is None or not len(r["folds"]):
+            continue
+        f = r["folds"].reset_index(drop=True)
+        for i, x in f.iterrows():
+            nxt = f.iloc[i + 1] if i + 1 < len(f) else None
+            cash_ok = "-" if nxt is None else (
+                "衔接" if abs(float(x["期末现金"]) - float(nxt["起始现金"])) < 1e-6 else "断点")
+            pos_ok = "-" if nxt is None else (
+                "衔接" if abs(float(x["期末持仓数"]) - float(nxt["起始持仓数"])) < 1e-9 else "断点")
+            cont_rows.append({
+                "标的": names.get(code, code), "策略": r["label"], "测试年": int(x["测试年"]),
+                "起始日期": x["起始日期"], "期末日期": x["期末日期"],
+                "起始现金": round(float(x["起始现金"]), 2), "期末现金": round(float(x["期末现金"]), 2),
+                "起始持仓数": round(float(x["起始持仓数"]), 2),
+                "期末持仓数": round(float(x["期末持仓数"]), 2),
+                "现金衔接": cash_ok, "持仓衔接": pos_ok,
+                "失败组合数": int(x.get("失败组合数") or 0),
+            })
+        for fail in (r.get("failures") or []):
+            fail_rows.append({"标的": names.get(code, code), "策略": r["label"],
+                              "参数": str(fail.get("params")), "类型": fail.get("type"),
+                              "原因": str(fail.get("message"))[:120]})
+    cont_df = pd.DataFrame(cont_rows)
+    fail_df = pd.DataFrame(fail_rows)
+    breaks = int((cont_df["现金衔接"] == "断点").sum() + (cont_df["持仓衔接"] == "断点").sum()) if len(cont_df) else 0
+
     # ---- HTML ----
     sections = [
         {"heading": "一句话结论",
@@ -1924,6 +2300,22 @@ def main():
          "text": "每张图里最高的一条是买入持有（全样本归一），其余是各策略的滚动样本外。"
                  "注意 2015 和 2018 两段——择时策略的价值通常体现在那里，但代价是踏空与成本。",
          "images": [(imgs.get(f"oos_{c}"), f"{l}（{c}）滚动样本外净值") for c, l in ASSETS if imgs.get(f"oos_{c}")]},
+        {"heading": "账户连续性：跨折继承现金与持仓（P0-4 / R1）",
+         "text": "样本外不是「每年开一个新账户」，而是<strong>同一个账户</strong>被一条连续的目标权重时间轴驱动："
+                 "第 y 年的参数在「测试年前最后一个交易日收盘」产生信号、在「测试年第一个交易日开盘」成交，"
+                 "现金、持仓、T+1 可卖数量全部从上一年继承下来。下表每一折都核对"
+                 "「上一折期末现金/持仓 = 下一折起始现金/持仓」，出现断点会直接在「衔接」列暴露出来。",
+         "tables": [("逐折账户状态", report.table_html(
+             cont_df, ("起始现金", "期末现金", "起始持仓数", "期末持仓数"), (), ("测试年",)))] if len(cont_df) else [],
+         "note": f"断点 {breaks} 处（应为 0）。起始值取的是「测试年开始前一天收盘」的账户状态，"
+                 "所以相邻两折必然严格相等；样本外净值的第一条也是这一天（全现金），"
+                 "基准从同一天、同样全现金开始。"},
+        {"heading": "参数优化失败披露（P0-4 / R7）",
+         "text": f"本轮总共 {sum(len(r.get('failures') or []) for r in results.values())} 个参数组合在优化时失败。"
+                 "旧实现用 `except Exception: continue` 把它们悄悄丢掉，等于在一个不完整的候选集里挑参数；"
+                 "现在每个失败组合的参数、异常类型、原因都在下表，报告也会给出成功/失败数量。",
+         "tables": [("失败的参数组合", report.table_html(fail_df, (), (), ()))] if len(fail_df) else [],
+         "note": "失败数为 0 说明本轮所有参数组合都成功算完；非 0 时结论只在「剩下的组合」里成立，必须这样引用。"},
         {"heading": "参数稳定性（审计 S3 的修复）",
          "text": "看「各年取值」就知道样本外为什么失效：同一策略相邻年份选出来的参数经常跳变。"
                  "跳变率越高，说明这个参数越像是噪声，而不是信号。",
@@ -1960,6 +2352,10 @@ def main():
         yearly_df.to_csv(os.path.join(report.OUT_DIR, "yearly.csv"), index=False, encoding="utf-8-sig")
     if len(stab_df):
         stab_df.to_csv(os.path.join(report.OUT_DIR, "stability.csv"), index=False, encoding="utf-8-sig")
+    if len(cont_df):
+        cont_df.to_csv(os.path.join(report.OUT_DIR, "continuity.csv"), index=False, encoding="utf-8-sig")
+    if len(fail_df):
+        fail_df.to_csv(os.path.join(report.OUT_DIR, "optimize_failures.csv"), index=False, encoding="utf-8-sig")
 
 
 if __name__ == "__main__":
@@ -2208,11 +2604,13 @@ check(ds._sha256_file(os.path.join(ds.LEGACY_BAR_DIR, "510300.csv"))
 
 panel = ds.load_panel(["510300", "510500", "159915"], beg="20100101")
 print(f"  面板：{panel.version}  {panel.close.shape[0]} 个交易日")
-miss = panel.issues.get("missing:510300", {})
-check(miss.get("missing", 1) == 0, "510300 在存续期内没有缺失交易日",
-      str(miss))
+val = ds.validate_panel(panel, raise_on_blocking=False)
+check(val["blocking"] == [], "正式面板没有 blocking 级数据问题", str(val["blocking"]))
+miss = ds._panel_missing(panel)
+check(miss.get("510300", {}).get("missing", 1) == 0, "510300 在存续期内没有缺失交易日",
+      str(miss.get("510300")))
 for code in ("510500", "159915"):
-    mm = panel.issues.get(f"missing:{code}", {})
+    mm = miss.get(code, {})
     print(f"  {code} 缺失 {mm.get('missing')} 天（白名单外 {mm.get('unexpected')} 天）"
           f"  {mm.get('unexpected_examples', [])}")
     check(mm.get("unexpected", 1) == 0, f"{code} 没有白名单外的新缺口", str(mm.get("unexpected_examples")))
@@ -3645,6 +4043,64 @@ SECTIONS = [
             ("note", "这轮没有改策略逻辑、没有加品种、没有接券商接口。"),
         ],
     },
+    {
+        "id": "p0-4",
+        "title": "P0-4 修复记录：账户连续性、数据快照与完整性阻断",
+        "body": [
+            ("p", "第二轮代码级审查抓到三个**阻塞级**问题（R1–R3）与五个口径/质量问题（R4–R8）。"
+                  "按要求先写能复现的失败测试，再改实现：红色基线 **18 failed / 7 passed / 3 errors**，"
+                  "修完后 **44 passed in 4.28s**（原有 16 项全部保留）。"),
+            ("h3", "三个阻塞问题"),
+            ("table", {
+                "cols": ["编号", "问题（修复前）", "修法", "证据"],
+                "rows": [
+                    ["R1", "每折从预热期重开账户；样本外首日继承的是「预热期用该折参数建好的仓位」，参数回溯到过去",
+                     "一条连续目标权重时间轴：参数在「测试年前一交易日收盘」生效、次日开盘成交；一次 `engine.run` 跑完全部年份，现金/持仓/T+1 可卖/成本跨折继承",
+                     "`reports/continuity.csv`：81 个折边界，现金与持仓**断点 0 处**；5 项状态测试"],
+                    ["R2", "`load_panel` 固定 `v = current_version()`；途中某标的升版会让 Panel 混用 v2/v3",
+                     "事务式快照：每轮用同一版本加载全部标的，发现混版就按 CURRENT 整体重来（最多 3 次）；封存版本拒绝写入",
+                     "`tests/test_datastore_tx.py` 4 项；探针复现的 `v2 close=10.0 / v3 close=11.0` 不再混版"],
+                    ["R3", "完整性检查只写进 `panel.issues`，坏 OHLC 也能生成一份看起来正常的报告",
+                     "`validate_panel()` 分 blocking / warnings 两级；正式入口 `pipeline.load_checked_panel()` 强制校验并抛 `PanelValidationError`",
+                     "`tests/test_validate_panel.py` 5 项（坏 OHLC / 重复日期 / 负成交量必须抛）"],
+                ],
+            }),
+            ("h3", "五个口径与质量问题"),
+            ("ol", [
+                "**R4 起始账户状态**：策略与基准统一从「OOS 前一天、100 万全现金」开始，`compare()` 断言两者交易日索引完全相同（不等直接抛错）。",
+                "**R5 首日收益**：OOS 净值序列补一条「测试年前一天 = 100 万」的初始基准净值，`pct_change()` 不再丢掉样本外第一天。",
+                "**R6 成交量容量**：`capacity_shares()` 在容量不足一手时返回 0；旧卖出逻辑 `_floor_lot(...) or qty` 会把整笔委托放回来，买入的 `if room > 0` 则完全不限制。",
+                "**R7 优化失败披露**：`optimize()` 记录每个失败组合的参数、异常类型与原因，`strict=True` 直接抛；报告与 `reports/optimize_failures.csv` 并列成功/失败数。",
+                "**R8 年化口径**：`years = len(收益)/252`（n 个净值只有 n-1 个收益间隔），`1.001**252-1` 的边界测试通过（相对误差 < 1e-9）。",
+            ]),
+            ("h3", "口径变更后的数字（数据 v2，扣全部成本）"),
+            ("table", {
+                "cols": ["标的", "比较窗口", "交易日", "同窗口基准", "双均线", "唐奇安", "时序动量"],
+                "rows": [
+                    ["510300", "2016-12-30 ~ 2026-11-27", "2405", "4.84% / 0.33", "+2.5% / 0.23（-2.37pp）", "+1.9% / 0.21（-2.99pp）", "-2.5% / -0.10（-7.38pp）"],
+                    ["510500", "2017-12-29 ~ 2026-11-27", "2161", "2.04% / 0.20", "-0.8% / 0.04（-2.88pp）", "-0.1% / 0.07（-2.12pp）", "+0.3% / 0.10（-1.73pp）"],
+                    ["159915", "2015-12-31 ~ 2026-11-27", "2649", "-0.24% / 0.14", "+1.1% / 0.16（+1.32pp）", "+4.3% / 0.30（+4.54pp）", "+2.3% / 0.22（+2.58pp）"],
+                ],
+            }),
+            ("p", "**基准数字为什么变了**（4.71%→4.84%、1.91%→2.04%、0.93%→-0.24%）：旧口径里策略 OOS 序列第一条没有前置净值，"
+                  "`buy_hold` 的 `shift(1)` 让基准总在窗口第二个交易日开盘才建仓，等于系统性漏掉第一天的涨跌；"
+                  "159915 漏掉的正好是 2016-01-04 的暴跌。这是修复，不是数据或策略变化。"),
+            ("h3", "新增测试（28 项，总计 44 项）"),
+            ("table", {
+                "cols": ["文件", "项数", "覆盖"],
+                "rows": [
+                    ["`tests/test_walkforward_state.py`", "5", "现金跨折相等；持仓跨折继承；改后年参数不影响历史成交；T+1 卖出上限；折边界成交时点与价格"],
+                    ["`tests/test_datastore_tx.py`", "4", "加载途中升版整体重载；Panel 与每帧版本一致；封存版本拒写；meta/manifest/frame 版本一致"],
+                    ["`tests/test_validate_panel.py`", "5", "坏 OHLC / 重复日期 / 负成交量阻断；白名单缺口仅警告；正式入口强制校验"],
+                    ["`tests/test_compare_alignment.py`", "3", "逐日索引相等；起始状态都是 100 万全现金；首日收益与基准一致"],
+                    ["`tests/test_metrics_oos.py`", "4", "OOS 首日收益计入且不重复；日收益连乘 = 年度连乘；年化用 len(收益)"],
+                    ["`tests/test_engine_fill.py`", "5", "容量不足一手成交 0；恰好一手；买卖同口径；volume 单位一致性"],
+                    ["`tests/test_optimize_errors.py`", "2", "失败组合被记录；strict 模式抛错"],
+                ],
+            }),
+            ("note", "本轮仍未改策略逻辑、未加品种、未接券商、未真实下单；R1–R8 全部通过后才算 P0 系列收尾。"),
+        ],
+    },
 ]
 
 CSS = """
@@ -4112,9 +4568,11 @@ if __name__ == "__main__":
 ### tests/conftest.py
 ```python
 # -*- coding: utf-8 -*-
-"""pytest 公共夹具：把项目根目录放进 sys.path，并提供构造小面板的工具。"""
+"""pytest 公共夹具：把项目根目录放进 sys.path，并提供构造小面板 / 临时数据仓库的工具。"""
 import os
+import shutil
 import sys
+import uuid
 
 import numpy as np
 import pandas as pd
@@ -4149,9 +4607,68 @@ def make_panel(start="2012-01-02", end="2020-12-31", seed=11, drift=0.0005, vol=
                       low=frame(low), volume=frame(vol_), codes=["AAA"], version="test")
 
 
+def make_panel_multi(codes=("AAA", "BBB"), start="2015-01-05", end="2019-12-31",
+                     seed=7, vol=0.010, volume=1e7):
+    """多标的合成面板。第 k 只标的用略高的漂移，保证相关性不为 1。"""
+    idx = pd.bdate_range(start, end)
+    rng = np.random.default_rng(seed)
+    cols = {f: {} for f in ("open", "high", "low", "close")}
+    for k, code in enumerate(codes):
+        ret = rng.normal(0.0004 + 0.0003 * k, vol, len(idx))
+        close = 10.0 * np.exp(np.cumsum(ret))
+        prev = np.r_[10.0, close[:-1]]
+        open_ = prev * (1 + rng.normal(0.0, 0.002, len(idx)))
+        cols["close"][code] = close
+        cols["open"][code] = open_
+        cols["high"][code] = np.maximum(open_, close) * 1.004
+        cols["low"][code] = np.minimum(open_, close) * 0.996
+    frames = {k: pd.DataFrame(v, index=idx) for k, v in cols.items()}
+    vol_frame = pd.DataFrame({c: np.full(len(idx), float(volume)) for c in codes}, index=idx)
+    return data.Panel(close=frames["close"], open=frames["open"], high=frames["high"],
+                      low=frames["low"], volume=vol_frame, codes=list(codes), version="test")
+
+
+def flat_panel(n=12, price=10.0, volume=1e6, start="2021-01-04", code="AAA"):
+    """价格恒定的面板：用来单测成交量约束 / 成交价规则，涨跌不影响判断。"""
+    idx = pd.bdate_range(start, periods=n)
+    f = lambda v: pd.DataFrame({code: v}, index=idx)  # noqa: E731
+    return data.Panel(close=f(np.full(n, price)), open=f(np.full(n, price)),
+                      high=f(np.full(n, price + 0.05)), low=f(np.full(n, price - 0.05)),
+                      volume=f(np.full(n, float(volume))), codes=[code], version="test")
+
+
 @pytest.fixture
 def panel():
     return make_panel()
+
+
+def _frame(dates, base=10.0, step=0.1):
+    idx = pd.DatetimeIndex(dates)
+    px = base + np.arange(len(idx)) * step
+    return pd.DataFrame({"open": px, "high": px + 0.05, "low": px - 0.05,
+                         "close": px + 0.02, "volume": 1000.0, "amount": px * 100000.0},
+                        index=idx)
+
+
+@pytest.fixture
+def store():
+    """独立的临时数据仓库：把 datastore 的三个路径指到项目内的 .tmp_test 下。
+
+    不用系统 temp——DSH 沙箱会拒绝写 C:\\Users\\...\\AppData\\Local\\Temp。
+    """
+    from quant import datastore as ds
+
+    base = os.path.join(ROOT, ".tmp_test", uuid.uuid4().hex[:8])
+    os.makedirs(os.path.join(base, "bars"), exist_ok=True)
+    mp = pytest.MonkeyPatch()
+    mp.setattr(ds, "DATA_ROOT", base)
+    mp.setattr(ds, "CURRENT_FILE", os.path.join(base, "CURRENT"))
+    mp.setattr(ds, "LEGACY_BAR_DIR", os.path.join(base, "bars"))
+    try:
+        yield ds
+    finally:
+        mp.undo()
+        shutil.rmtree(base, ignore_errors=True)
 ```
 
 ### tests/test_metrics_yearly.py
@@ -4314,36 +4831,52 @@ def test_warmup_does_not_score(panel):
 
 # ---------------------------------------------------------------- 2. 每折首日收益保留
 def test_first_oos_day_return_kept(panel):
-    """每折第一个样本外交易日的盈亏必须在净值里，不能被归一到 1.0 抹掉。"""
+    """样本外第一天的盈亏必须真的在净值里。
+
+    P0-4 之后 oos_equity 的第一条是「OOS 开始前一天的账户价值」（全现金 = 本金），
+    第二天才是第一个 OOS 交易日 —— 这样 pct_change 不会把它吃掉（R5）。
+    """
     wf = _wf(panel)
     oos = wf["oos_equity"]
     years = list(wf["folds"]["测试年"])
 
-    # 第一折：净值序列的第一个点 = level(1.0) × (1 + 首日收益)，所以不一定等于 1
-    first_seg = oos.loc[str(years[0])]
-    first_params = wf["folds"].iloc[0]
-    warm = pd.Timestamp(f"{years[0] - 3}-01-01") - pd.Timedelta(days=walkforward.WARM_DAYS)
-    res = walkforward.backtest(walkforward._slice_panel(panel, warm, oos.index[-1]),
-                               ma_cross, {"fast": int(first_params["fast"]),
-                                          "slow": int(first_params["slow"])}, COSTS, CAP)
-    r = res.equity.dropna().pct_change()
-    r0 = float(r.loc[first_seg.index[0]])
-    assert first_seg.iloc[0] == pytest.approx(1.0 * (1 + r0), rel=1e-9)
+    assert float(oos.iloc[0]) == pytest.approx(CAP), "第一条必须是初始基准净值（全现金）"
 
-    # 后续每折：进入该年的第一笔净值 = 上一折最后净值 × (1 + 该年首日收益)
-    for y in years[1:]:
-        seg = oos.loc[str(y)]
+    # 第一折：把「第一个 OOS 交易日的盈亏」按逐笔成交独立对账 ——
+    # 昨日持仓的市值变动 + 当日每笔成交的 (收盘价 − 成交价) 方向盈亏 − 手续费。
+    first_seg = oos.loc[str(years[0])]
+    d0, base_day = first_seg.index[0], oos.index[0]
+    code = panel.close.columns[0]
+    px0 = float(panel.close.loc[base_day, code])
+    px1 = float(panel.close.loc[d0, code])
+    sh0 = float(wf["oos_positions"].loc[base_day].sum())
+    # 统一「全现金起点」（R4 方案 A）：基准日之前账户是纯现金，第一天开盘才建仓，
+    # 和同窗口买入持有基准完全一样，这样两边的第一日收益才可比。
+    assert sh0 == 0.0
+    tr0 = wf["trades"]
+    tr0 = tr0[pd.to_datetime(tr0["date"]) == d0]
+    pnl = sh0 * (px1 - px0)
+    for _, t in tr0.iterrows():
+        sign = 1.0 if t["side"] == "BUY" else -1.0
+        pnl += sign * float(t["qty"]) * (px1 - float(t["price"]))
+        pnl -= float(t["fee"])
+    assert float(oos.loc[d0] - oos.loc[base_day]) == pytest.approx(pnl, rel=1e-9)
+    r0 = float(oos.loc[d0] / oos.loc[base_day] - 1)
+    assert r0 != 0.0, "首日收益不能被结构性置零"
+
+    # 后续每折：折首日收益 = 该日净值 / 上折最后一日净值 - 1，且必须与 folds 里
+    # 记录的「样本外收益」串联一致（首日没有被丢掉，也没有被重复计算）
+    nonzero = 0
+    for _, row in wf["folds"].iterrows():
+        seg = oos.loc[str(int(row["测试年"]))]
         before = oos.loc[oos.index < seg.index[0]]
         assert len(before)
         r0 = float(seg.iloc[0] / before.iloc[-1] - 1)
-        # 与该年真正的行情对得上：首日收益不可能被结构性置零后仍恰好等于真实值
-        row = wf["folds"].set_index("测试年").loc[y]
-        warm = pd.Timestamp(f"{int(y) - 3}-01-01") - pd.Timedelta(days=walkforward.WARM_DAYS)
-        res = walkforward.backtest(walkforward._slice_panel(panel, warm, seg.index[-1]),
-                                   ma_cross, {"fast": int(row["fast"]),
-                                              "slow": int(row["slow"])}, COSTS, CAP)
-        rr = res.equity.dropna().pct_change()
-        assert r0 == pytest.approx(float(rr.loc[seg.index[0]]), rel=1e-9)
+        if abs(r0) > 1e-12:
+            nonzero += 1
+        assert float(seg.iloc[-1]) == pytest.approx(
+            float(before.iloc[-1]) * (1 + float(row["样本外收益"])), rel=1e-3)
+    assert nonzero >= 1, "所有折首日收益都为 0，说明首日又被抹掉了"
 
 
 def test_old_style_renormalisation_would_lose_first_day(panel):
@@ -4378,7 +4911,7 @@ def test_fold_state_is_inherited(panel):
 
     # 逐折核对：第 k 折末 = 第 k-1 折末 × (1 + 第 k 折收益)
     # FIXME: folds 里的「样本外收益」四舍五入到 4 位，连乘会有 1e-4 量级的累计误差
-    level = 1.0
+    level = float(oos.iloc[0])          # 初始基准净值（全现金）
     for _, row in wf["folds"].iterrows():
         seg = oos.loc[str(int(row["测试年"]))]
         level = level * (1 + float(row["样本外收益"]))
@@ -4420,10 +4953,11 @@ def test_concat_has_no_gaps_or_duplicates(panel):
     assert oos.index.is_unique
     assert oos.index.is_monotonic_increasing
     years = [int(y) for y in wf["folds"]["测试年"]]
-    assert sorted(set(oos.index.year)) == years
-    # 每一折的交易日数加起来必须正好等于整条样本外序列（不重不漏）
+    # 第一条是 OOS 开始前一天的初始基准净值，它落在第一折前一年
+    assert sorted(set(oos.index.year)) == [years[0] - 1] + years
+    # 每一折的交易日数加起来，加上那条基准净值，正好等于整条样本外序列（不重不漏）
     total = sum(len(oos.loc[str(y)]) for y in years)
-    assert total == len(oos)
+    assert total + 1 == len(oos)
 
 
 # ---------------------------------------------------------------- 6. 空仓年份不被丢弃
@@ -4452,8 +4986,9 @@ def test_flat_year_fold_is_kept(panel):
     assert odd, "合成数据应包含奇数年"
     for y in odd:
         assert float(folds.loc[y, "样本外收益"]) == pytest.approx(0.0, abs=1e-12)
-    # 样本外序列覆盖所有折的年份，一年都不少
-    assert sorted(set(wf["oos_equity"].index.year)) == sorted(int(y) for y in folds.index)
+    # 样本外序列覆盖所有折的年份（外加第一折前一年的那条初始基准净值），一年都不少
+    assert sorted(set(wf["oos_equity"].index.year)) == [min(int(y) for y in folds.index) - 1] + \
+        sorted(int(y) for y in folds.index)
 ```
 
 ### tests/test_compare_window.py
@@ -4494,8 +5029,10 @@ def two_code_panel(seed=5):
         out[code] = a
     close = pd.DataFrame(out)
     open_ = close.shift(1).fillna(close) * 1.001
-    high = close * 1.005
-    low = close * 0.995
+    # OHLC 必须自洽：high 不低于 max(open, close)，low 不高于 min(open, close)，
+    # 否则 validate_panel 会正确地把它当成坏数据阻断（这里以前就是这么写错的）
+    high = np.maximum(open_, close) * 1.005
+    low = np.minimum(open_, close) * 0.995
     vol = close.notna().astype(float) * 1e7
     return compare_helpers(close, open_, high, low, vol)
 
@@ -4523,7 +5060,9 @@ def test_strategy_and_bench_share_window():
     oos = wf["oos_equity"]
 
     c = compare.compare(panel, "BBB", "双均线", oos, COSTS, CAP, trades=wf["trades"])
+    # 窗口 = 策略样本外序列的首尾（首条是 OOS 前一天的初始基准净值，两边都有这一天）
     assert c.window == (oos.index[0], oos.index[-1])
+    assert c.eq_strat.index.equals(c.eq_bench.index)
     assert c.strat["交易日数"] == c.bench_window["交易日数"] == len(oos)
     # 基准在全样本（标的自有历史，不含上市前空行）上重跑，交易日数 = 自有历史天数
     assert c.bench_full["交易日数"] == len(sub.close)
@@ -4536,10 +5075,10 @@ def test_calendar_vs_own_changes_first_oos_year():
     strat = Strategy("ma", ma_cross, {"fast": [5], "slow": [20]}, "x")
     by_cal = walkforward.walk_forward(compare.single(panel, "BBB"), strat, COSTS, capital=CAP)
     by_own = walkforward.walk_forward(compare.own(panel, "BBB"), strat, COSTS, capital=CAP)
-    # 用面板日历：上市前的空行把「预热 250 天」的检查凑满，样本外被提前到 2016
-    assert by_cal["oos_equity"].index[0].year == 2016
-    # 用标的自有区间：2012-05 才有数据，够不着 2016 折要求的预热，样本外从 2017 开始
-    assert by_own["oos_equity"].index[0].year == 2017
+    # 用面板日历：上市前的空行把「预热 250 天」的检查凑满，第一折被提前到 2016
+    assert int(by_cal["folds"]["测试年"].min()) == 2016
+    # 用标的自有区间：2012-05 才有数据，够不着 2016 折要求的预热，第一折从 2017 开始
+    assert int(by_own["folds"]["测试年"].min()) == 2017
     assert by_own["oos_equity"].index[0] > by_cal["oos_equity"].index[0]
 ```
 
@@ -4580,12 +5119,12 @@ docs/CODE_*.md                  本文件所在位置（三档代码包）
 
 ### Git（master 主线）
 ```
+7c84665  docs: README 顶部放滚动样本外净值图
+2ed95d7  docs: README 去掉本机解释器绝对路径，换成通用写法
+f63804e  docs: 记录远端仓库地址
+df8dbac  fix(docs): 代码包围栏按源码内最长反引号串自适应，避免提前闭合
 fa31531  docs: 建立项目管理结构（STATUS/ROADMAP/ISSUES/DECISIONS/CHANGELOG）
 e4f5336  docs: export source as three-tier markdown for external review
 eb76dfe  P0 supplement: own-window comparison, keep flat folds, stable data cache, pytest suite
 df5495f  chore: .gitattributes 禁止换行符转换，保证数据版本 SHA256 可复现
-23fb7a5  P0: fix data layer, unify benchmark window, repair walk-forward
-b47765a  docs: README 置顶三处已知偏差并指向 AUDIT.md
-5283138  audit: 第一阶段只读审计（4 个探针脚本 + AUDIT.md + reports/audit.html）
-bf64741  baseline: 审计前的原始版本（3 ETF + 3 策略 + 滚动样本外）
 ```

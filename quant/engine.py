@@ -7,11 +7,17 @@
   * 一手 100 股，按整手取整
   * 一字板（high==low 且偏离前收 >4.5%）视为无法成交
   * 停牌（当日无价）用最近有效价估值，但不参与交易
-  * T+1：当日买入的份额当日不可卖
+  * T+1：当日买入的份额当日不可卖（`sellable` 显式跟踪）
+  * 单日最多吃掉成交量的 `max_participation`，容量不足一手就一笔都不成交
+
+P0-4（R1/R6）改动：
+  * `run(..., state=...)` 接受上一段回测结束时的账户状态（现金/持仓/可卖/成本价），
+    从该状态继续跑。walk-forward 靠它做到「一个连续账户」，而不是每折从预热期重开。
+  * 成交量容量不足一手时成交 0 股；买入原来没有上限的漏洞一并修掉。
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
@@ -47,11 +53,36 @@ def is_fund(code: str) -> bool:
 
 
 @dataclass
+class AccountState:
+    """账户状态快照。跨折继承靠它：现金、持仓、可卖数量、成本价、最近有效价。"""
+    cash: float
+    shares: np.ndarray
+    sellable: np.ndarray
+    last_px: np.ndarray
+    entry_px: np.ndarray
+
+    @classmethod
+    def flat(cls, n_codes: int, cash: float) -> "AccountState":
+        z = np.zeros(n_codes, dtype=float)
+        return cls(cash=float(cash), shares=z.copy(), sellable=z.copy(),
+                   last_px=z.copy(), entry_px=z.copy())
+
+    def copy(self) -> "AccountState":
+        return AccountState(self.cash, self.shares.copy(), self.sellable.copy(),
+                            self.last_px.copy(), self.entry_px.copy())
+
+    def value(self, prices: np.ndarray) -> float:
+        return float(self.cash + (self.shares * prices).sum())
+
+
+@dataclass
 class Result:
     equity: pd.Series
     positions: pd.DataFrame
     trades: pd.DataFrame
     costs_paid: float
+    cash: pd.Series | None = None
+    state_end: AccountState | None = None
 
 
 def _floor_lot(x: np.ndarray | float, lot: int) -> np.ndarray | int:
@@ -63,13 +94,33 @@ def _floor_lot(x: np.ndarray | float, lot: int) -> np.ndarray | int:
     return int(x // lot) * lot
 
 
+def capacity_shares(volume_hands: float, costs: Costs) -> int:
+    """当日能成交的股数上限。东财 volume 字段单位是「手」=100 股。
+
+    不足一手时返回 0（这是 R6 的核心：容量为 0 绝对不能恢复整笔委托）。
+    """
+    if not np.isfinite(volume_hands) or volume_hands <= 0:
+        return 0
+    return int(_floor_lot(volume_hands * 100.0 * costs.max_participation, costs.lot))
+
+
+def _ensure_valid(panel) -> None:
+    """正式回测入口的数据质量闸门：有 blocking 问题直接抛异常（R3）。"""
+    if getattr(panel, "_validation_done", False):
+        return
+    from .datastore import validate_panel
+    validate_panel(panel, raise_on_blocking=True)
+
+
 def run(panel, target: pd.DataFrame, costs: Costs | None = None,
-        capital: float = 1_000_000.0) -> Result:
+        capital: float = 1_000_000.0, state: AccountState | None = None) -> Result:
     """target: index=交易日, columns=代码, 值=目标权重(0~1)，剩余为现金。
 
     信号在 t 日收盘算出，t+1 开盘执行 —— 用 shift(1) 表达。
+    state: 上一段的账户状态；给了就接着跑，不给就从 `capital` 全现金开始。
     """
     costs = costs or Costs()
+    _ensure_valid(panel)
     cal = panel.close.index
     px_open = panel.open.reindex(cal)
     px_close = panel.close.reindex(cal)
@@ -90,10 +141,13 @@ def run(panel, target: pd.DataFrame, costs: Costs | None = None,
     V = panel.volume.reindex(cal).to_numpy(float)
 
     n_days, n_codes = O.shape
-    sh = np.zeros(n_codes)
-    cash = float(capital)
-    last_px = np.zeros(n_codes)
+    st = state.copy() if state is not None else AccountState.flat(n_codes, capital)
+    sh, sellable = st.shares, st.sellable
+    cash = float(st.cash)
+    last_px = st.last_px
+    entry_px = st.entry_px
     eq = np.full(n_days, np.nan)
+    cash_hist = np.full(n_days, np.nan)
     pos = np.zeros((n_days, n_codes))
     trades: list[tuple] = []
 
@@ -101,6 +155,8 @@ def run(panel, target: pd.DataFrame, costs: Costs | None = None,
         o, c, w = O[i], C[i], W[i]
         ok_o = np.isfinite(o) & (o > 0)
         mark = np.where(ok_o, o, last_px)
+        # T+1：今天能卖的只有昨天收盘时已经持有的份额
+        sellable = np.minimum(sellable, sh)
 
         if (w > 0).any() or (sh > 0).any():
             eq_open = cash + float((sh * mark).sum())
@@ -111,17 +167,20 @@ def run(panel, target: pd.DataFrame, costs: Costs | None = None,
                 tradable = ok_o & ~LK[i] & (V[i] > 0)
 
                 # --- 先卖 ---
-                for j in np.where((tgt_val < cur_val - 1e-9) & tradable & (sh > 0))[0]:
+                for j in np.where((tgt_val < cur_val - 1e-9) & tradable & (sellable > 0))[0]:
                     price = o[j] * (1 - costs.slippage_bps / 1e4)
                     want = (cur_val[j] - tgt_val[j]) / price
-                    qty = min(_floor_lot(want, costs.lot), sh[j])
-                    qty = min(qty, _floor_lot(V[i, j] * 100 * costs.max_participation, costs.lot) or qty)
+                    room = capacity_shares(V[i, j], costs)
+                    if room <= 0:
+                        continue                      # 容量不足一手：不成交
+                    qty = min(_floor_lot(want, costs.lot), int(sellable[j]), room)
                     if qty <= 0:
                         continue
                     amt = qty * price
                     fee = costs.sell_cost(amt, cols[j])
                     cash += amt - fee
                     sh[j] -= qty
+                    sellable[j] -= qty
                     trades.append((cal[i], cols[j], "SELL", qty, price, amt, fee))
 
                 # --- 再买（用卖出后的现金重新算一次权益，避免超买）---
@@ -133,9 +192,8 @@ def run(panel, target: pd.DataFrame, costs: Costs | None = None,
                         continue
                     want = (tgt_now - sh[j] * price) / price
                     qty = _floor_lot(want, costs.lot)
-                    room = _floor_lot(V[i, j] * 100 * costs.max_participation, costs.lot)
-                    if room > 0:
-                        qty = min(qty, room)
+                    room = capacity_shares(V[i, j], costs)
+                    qty = min(qty, room)              # 容量为 0 时 qty 直接是 0
                     max_qty = _floor_lot(cash / (price * (1 + costs.commission)), costs.lot)
                     qty = min(qty, max_qty)
                     if qty > 0:
@@ -144,15 +202,22 @@ def run(panel, target: pd.DataFrame, costs: Costs | None = None,
                         if amt + fee <= cash + 1e-9:
                             cash -= amt + fee
                             sh[j] += qty
+                            # 今日买入不进 sellable：T+1
                             trades.append((cal[i], cols[j], "BUY", qty, price, amt, fee))
 
         ok_c = np.isfinite(c) & (c > 0)
         last_px = np.where(ok_c, c, mark)
         eq[i] = cash + float((sh * last_px).sum())
+        cash_hist[i] = cash
         pos[i] = sh
+        # 收盘后：今天持有的全部份额，明天才可卖
+        sellable = sh.copy()
 
     equity = pd.Series(eq, index=cal, name="equity")
     positions = pd.DataFrame(pos, index=cal, columns=cols)
+    cash_s = pd.Series(cash_hist, index=cal, name="cash")
     trades_df = pd.DataFrame(trades, columns=["date", "code", "side", "qty", "price", "amount", "fee"])
     costs_paid = float(trades_df["fee"].sum()) if len(trades_df) else 0.0
-    return Result(equity, positions, trades_df, costs_paid)
+    end = AccountState(cash=float(cash), shares=sh.copy(), sellable=sellable.copy(),
+                       last_px=last_px.copy(), entry_px=entry_px.copy())
+    return Result(equity, positions, trades_df, costs_paid, cash=cash_s, state_end=end)

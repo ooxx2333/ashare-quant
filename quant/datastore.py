@@ -237,6 +237,7 @@ def csv_path(v: str, code: str) -> str:
 def _meta_from_frame(code, df, path, v, requested_beg, requested_end, note="") -> dict:
     return {
         "code": code,
+        "version": v,
         "source": SOURCE,
         "secid": secid(code),
         "fqt": 1,
@@ -334,7 +335,8 @@ def _merge(old: pd.DataFrame | None, new: pd.DataFrame, code: str) -> tuple[pd.D
 
 def fetch_bars(code: str, beg: str = "20100101", end: str = "20500101",
                fqt: int = 1, sid: str | None = None, refresh: bool = False,
-               version: str | None = None, verify: bool = True) -> pd.DataFrame:
+               version: str | None = None, verify: bool = True,
+               allow_new_version: bool = True) -> pd.DataFrame:
     """取日线，返回**该版本内该标的的全部**数据（不是只返回请求区间）。
 
     规则：
@@ -342,7 +344,20 @@ def fetch_bars(code: str, beg: str = "20100101", end: str = "20500101",
       - 缓存不覆盖 -> 下载「缓存∪请求」的并集并合并；
       - 合并时发现历史价格被改写（分红/拆分）-> 自动开新版本，旧版本保留；
       - 任何失败都抛 DataError 的子类，绝不返回残缺数据。
+
+    P0-4（R2）：显式指定 `version` 表示「只读这个版本的快照」——该版本已封存
+    （sealed）时，任何需要补齐/改写的请求一律报错，绝不静默切到 CURRENT。
     """
+    df, _ = _fetch_bars_core(code, beg, end, fqt, sid, refresh, version, verify,
+                             allow_new_version)
+    return df
+
+
+def _fetch_bars_core(code: str, beg: str, end: str, fqt: int = 1, sid: str | None = None,
+                     refresh: bool = False, version: str | None = None,
+                     verify: bool = True, allow_new_version: bool = True):
+    """返回 (数据, 数据实际来自哪个版本)。load_panel 靠第二个返回值做事务式校验。"""
+    pinned = version is not None
     v = version or current_version()
     code = str(code).zfill(6)
     meta = read_meta(v, code)
@@ -365,7 +380,11 @@ def fetch_bars(code: str, beg: str = "20100101", end: str = "20500101",
             need = True
 
     if not need:
-        return have
+        return have, v
+
+    if pinned and read_manifest(v).get("sealed"):
+        raise DataIntegrityError(
+            f"{v} 已封存（sealed），不能补齐或改写 {code}；请改用当前版本或新建版本")
 
     dl_beg = _compact(min(_norm_date(beg) or "", (meta or {}).get("data_beg", "")) or beg)
     dl_end = _compact(max(_norm_date(end) or "", (meta or {}).get("data_end", "")) or end)
@@ -374,6 +393,9 @@ def fetch_bars(code: str, beg: str = "20100101", end: str = "20500101",
 
     target = v
     if changed:
+        if not allow_new_version:
+            raise DataIntegrityError(
+                f"{code} 历史价格被改写 {len(changed)} 天，但当前流程禁止开新版本")
         # 历史价格被改写：绝不能就地覆盖，开新版本继承旧数据再写
         target = _new_version(v, f"前复权重算：{code} 有 {len(changed)} 个交易日价格变化")
         _seal(v)
@@ -384,11 +406,14 @@ def fetch_bars(code: str, beg: str = "20100101", end: str = "20500101",
     _write_version_frame(target, code, merged, beg, end,
                          note=f"改写 {len(changed)} 天" if changed else "")
     if target != v:
-        return load_frame(target, code, verify=verify)
-    return merged
+        return load_frame(target, code, verify=verify), target
+    return merged, v
 
 
 def _write_version_frame(v: str, code: str, df: pd.DataFrame, beg: str, end: str, note: str = ""):
+    m = read_manifest(v)
+    if m.get("sealed"):
+        raise DataIntegrityError(f"{v} 已封存（sealed），拒绝写入 {code}：历史快照不可变")
     p = csv_path(v, code)
     os.makedirs(os.path.dirname(p), exist_ok=True)
     _atomic_write_csv(df, p)
@@ -509,37 +534,196 @@ def _panel_missing(panel: Panel) -> dict:
     return out
 
 
-def load_panel(codes, beg: str = "20100101", end: str = "20500101",
-               refresh: bool = False, version: str | None = None) -> Panel:
-    """把多个标的拼成对齐面板。
-
-    与旧实现的区别：**任何一个标的失败就抛异常**，不再打印「[跳过]」继续。
-    """
-    v = version or current_version()
-    frames, metas, errors = {}, {}, []
-    for c in codes:
-        sid = None
-        if isinstance(c, (tuple, list)):
-            c, sid = c
-        code = str(c).zfill(6)
-        try:
-            frames[code] = fetch_bars(code, beg=beg, end=end, sid=sid,
-                                      refresh=refresh, version=v)
-            metas[code] = read_meta(v, code)
-        except DataError as exc:
-            errors.append(f"{code}: {exc}")
-    if errors:
-        raise DataError("取数失败，拒绝用残缺数据继续：\n  " + "\n  ".join(errors))
-    if not frames:
-        raise DataError("一个标的都没取到")
-
+def _frames_to_panel(frames: dict, v: str) -> Panel:
     names = list(frames)
     out = {}
     for f in ("open", "high", "low", "close", "volume"):
         out[f] = pd.DataFrame({n: frames[n][f] for n in names}).sort_index()
     idx = out["close"].dropna(how="all").index
-    panel = Panel(codes=names, version=v, meta=metas,
-                  **{k: v_.reindex(idx) for k, v_ in out.items()})
-    panel.issues = {c: check_frame(frames[c], c) for c in names}
-    panel.issues.update({f"missing:{k}": val for k, val in _panel_missing(panel).items()})
+    return Panel(codes=names, version=v, meta={c: read_meta(v, c) for c in names},
+                 **{k: v_.reindex(idx) for k, v_ in out.items()})
+
+
+def load_panel(codes, beg: str = "20100101", end: str = "20500101",
+               refresh: bool = False, version: str | None = None,
+               max_reloads: int = 3) -> Panel:
+    """把多个标的拼成对齐面板。
+
+    事务式快照（P0-4 / R2）：
+      * 一个 Panel 里所有标的必须来自**同一个数据版本**；
+      * 加载中途某个标的触发了版本升级（前复权重算）→ 丢弃已加载的，整体用新版本重来；
+      * 重来若干次仍然混版 → 直接报错，绝不返回混合 Panel；
+      * 任一标的失败 → 抛异常，不再打印「[跳过]」继续。
+
+    显式传 `version` 表示只读该版本；该版本封存后需要补齐数据会直接报错。
+    """
+    pinned = version is not None
+    norm = []
+    for c in codes:
+        sid = None
+        if isinstance(c, (tuple, list)):
+            c, sid = c
+        norm.append((str(c).zfill(6), sid))
+    if not norm:
+        raise DataError("一个标的都没取到")
+
+    want = version or current_version()
+    for attempt in range(max_reloads):
+        frames, versions, errors = {}, {}, []
+        for code, sid in norm:
+            try:
+                df, v_used = _fetch_bars_core(code, beg, end, sid=sid, refresh=refresh,
+                                              version=(want if pinned else None))
+            except DataError as exc:
+                errors.append(f"{code}: {exc}")
+                continue
+            frames[code] = df
+            versions[code] = v_used
+        if errors:
+            raise DataError("取数失败，拒绝用残缺数据继续：\n  " + "\n  ".join(errors))
+        distinct = set(versions.values())
+        if len(distinct) == 1:
+            v_used = distinct.pop()
+            if pinned and v_used != want:
+                raise DataIntegrityError(
+                    f"请求的是 {want}，实际读到 {v_used}：历史版本必须只读，不允许静默切换")
+            panel = _frames_to_panel(frames, v_used)
+            validate_panel(panel, raise_on_blocking=True)
+            return panel
+        if pinned:
+            raise DataIntegrityError(
+                f"读取历史版本 {want} 时出现混版：{versions}；已拒绝返回混合数据")
+        # 中途升级了版本：用当前版本整体重来
+        want = current_version()
+    raise DataIntegrityError(
+        f"连续 {max_reloads} 次加载都遇到数据版本变化（{versions}），拒绝返回混合 Panel")
+
+
+# ---------------------------------------------------------------- 校验
+
+class PanelValidationError(DataIntegrityError):
+    """面板存在必须阻断回测的问题。"""
+
+
+def _check_panel_frame(panel: Panel, code: str) -> tuple[list, list]:
+    """返回 (blocking, warnings)。分类原则：错的数据会算错钱 → blocking；已知缺口 → warning。"""
+    need = ("open", "high", "low", "close", "volume")
+    blocking, warnings = [], []
+    for f in need:
+        arr = getattr(panel, f, None)
+        if arr is None or not hasattr(arr, "columns"):
+            blocking.append(f"{code} 面板缺字段 {f}")
+        elif code not in arr.columns:
+            blocking.append(f"{code} 缺列 {f}")
+    if blocking:
+        return blocking, warnings
+
+    close = panel.close[code]
+    span = close.dropna()
+    if not len(span):
+        blocking.append(f"{code} 整个区间没有行情")
+        return blocking, warnings
+
+    df = pd.DataFrame({
+        "open": panel.open[code], "high": panel.high[code],
+        "low": panel.low[code], "close": close, "volume": panel.volume[code],
+    })
+    df = df.reindex(span.index)
+
+    if df.index.has_duplicates:
+        dup = df.index[df.index.duplicated()].unique()
+        blocking.append(f"{code} 重复交易日 {len(dup)} 个（首个 {dup[0].date()}）")
+    if not df.index.is_monotonic_increasing:
+        blocking.append(f"{code} 日期非单调递增")
+
+    for col in ("open", "high", "low", "close"):
+        bad = df[col].isna() | (df[col] <= 0)
+        if bad.any():
+            blocking.append(f"{code} {col} 有 {int(bad.sum())} 个非正/缺失值"
+                            f"（首个 {df.index[bad][0].date()}）")
+    hi_bad = df["high"] < df[["open", "close"]].max(axis=1) - 1e-9
+    lo_bad = df["low"] > df[["open", "close"]].min(axis=1) + 1e-9
+    if hi_bad.any():
+        blocking.append(f"{code} 有 {int(hi_bad.sum())} 天 high < max(open, close)"
+                        f"（首个 {df.index[hi_bad][0].date()}）")
+    if lo_bad.any():
+        blocking.append(f"{code} 有 {int(lo_bad.sum())} 天 low > min(open, close)"
+                        f"（首个 {df.index[lo_bad][0].date()}）")
+
+    vol = df["volume"]
+    neg = vol.isna() | (vol < 0)
+    if neg.any():
+        blocking.append(f"{code} 成交量有 {int(neg.sum())} 个负值/缺失"
+                        f"（首个 {df.index[neg][0].date()}）")
+    zero = vol <= 0
+    if zero.any():
+        warnings.append(f"{code} 有 {int(zero.sum())} 天成交量为 0（按停牌处理）")
+
+    gaps = df.index.to_series().diff().dt.days
+    big = gaps[gaps > 20]
+    if len(big):
+        warnings.append(f"{code} 有 {len(big)} 处缺口 >20 个自然日（最大 {int(big.max())} 天）")
+    return blocking, warnings
+
+
+def validate_panel(panel: Panel, raise_on_blocking: bool = True) -> dict:
+    """统一的数据质量分级入口。
+
+    Blocking（必须阻断）：重复日期、非正价格、OHLC 关系错、缺列、负成交量、
+    版本不一致、单个标的整段无行情。
+    Warnings（记录但继续）：成交量为 0（停牌）、>20 天缺口、白名单内的已知缺失、
+    并集日历里该标的存续期内缺失的日子。
+
+    `raise_on_blocking=True` 时抛 PanelValidationError，并把标的/日期/问题类型写清楚。
+    """
+    blocking, warnings = [], []
+    if panel is None or not len(getattr(panel, "close", [])):
+        blocking.append("面板为空")
+        out = {"blocking": blocking, "warnings": warnings}
+        if raise_on_blocking:
+            raise PanelValidationError("数据不可用于回测：\n  " + "\n  ".join(blocking))
+        return out
+
+    for code in panel.codes:
+        b, w = _check_panel_frame(panel, code)
+        blocking += b
+        warnings += w
+
+    # 版本一致性：只有真实存在的版本目录才校验（测试里的合成面板用 version="test"）
+    v = getattr(panel, "version", None)
+    if v and v in list_versions():
+        m = read_manifest(v)
+        if m.get("sealed") and v != current_version():
+            pass  # 只读历史版本是合法的
+        for code in panel.codes:
+            meta = read_meta(v, code)
+            if not meta:
+                blocking.append(f"{code} 在版本 {v} 里没有 metadata")
+            elif meta.get("version") and meta["version"] != v:
+                blocking.append(f"{code} metadata 版本 {meta['version']} != Panel 版本 {v}")
+
+    # 并集日历里该标的存续期内的缺失日：白名单内算 warning，未登记也要报出来
+    for code, info in _panel_missing(panel).items():
+        if info.get("missing"):
+            n_un = int(info.get("unexpected") or 0)
+            ex = ", ".join(info.get("unexpected_examples") or info.get("examples") or [])
+            if n_un:
+                warnings.append(
+                    f"{code} 存续期内缺失 {info['missing']} 个交易日，其中 {n_un} 个未登记"
+                    f"（例：{ex}）")
+            else:
+                warnings.append(
+                    f"{code} 存续期内缺失 {info['missing']} 个交易日（均在白名单，例：{ex}）")
+
+    panel.issues = {c: list(_check_panel_frame(panel, c)[0] + _check_panel_frame(panel, c)[1])
+                    for c in panel.codes}
+    panel.blocking = list(blocking)
+    panel.warnings = list(warnings)
+    panel.validation = {"blocking": list(blocking), "warnings": list(warnings)}
+    panel._validation_done = True
+
+    if blocking and raise_on_blocking:
+        raise PanelValidationError(
+            "数据存在必须阻断的问题，拒绝生成回测结果：\n  " + "\n  ".join(blocking))
+    return panel.validation
     return panel

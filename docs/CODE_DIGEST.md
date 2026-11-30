@@ -5,17 +5,17 @@
 
 ## 文件清单
 
-- `quant/data.py` — 68 行
-- `quant/datastore.py` — 546 行
-- `quant/engine.py` — 159 行
+- `quant/data.py` — 71 行
+- `quant/datastore.py` — 730 行
+- `quant/engine.py` — 224 行
 - `quant/strategies.py` — 100 行
-- `quant/walkforward.py` — 160 行
-- `quant/compare.py` — 149 行
-- `quant/metrics.py` — 79 行
+- `quant/walkforward.py` — 246 行
+- `quant/compare.py` — 157 行
+- `quant/metrics.py` — 80 行
 - `quant/report.py` — 264 行
-- `scripts/run_backtest.py` — 336 行
+- `scripts/run_backtest.py` — 385 行
 - `scripts/smoke.py` — 37 行
-- `scripts/verify_p0_data.py` — 216 行
+- `scripts/verify_p0_data.py` — 218 行
 - `scripts/verify_p0_compare.py` — 92 行
 - `scripts/verify_p0_walkforward.py` — 154 行
 - `scripts/bootstrap_test_deps.py` — 111 行
@@ -24,13 +24,13 @@
 - `scripts/audit_walkforward.py` — 101 行
 - `scripts/audit_baseline.py` — 80 行
 - `scripts/audit_windows.py` — 95 行
-- `scripts/make_audit.py` — 566 行
+- `scripts/make_audit.py` — 624 行
 - `scripts/check_audit_html.py` — 26 行
 - `scripts/make_code_dump.py` — 290 行
-- `tests/conftest.py` — 42 行
+- `tests/conftest.py` — 103 行
 - `tests/test_metrics_yearly.py` — 95 行
-- `tests/test_walkforward.py` — 201 行
-- `tests/test_compare_window.py` — 84 行
+- `tests/test_walkforward.py` — 219 行
+- `tests/test_compare_window.py` — 88 行
 
 ---
 
@@ -64,7 +64,7 @@
 
 ### quant/data.py
 
-- `L47` **def fetch_universe(page_size: int = 100, max_pages: int = 60) -> pd.DataFrame**
+- `L50` **def fetch_universe(page_size: int = 100, max_pages: int = 60) -> pd.DataFrame**
   　全A 快照（当前时点）。注意：这是"今天"的名单，用它回测会有幸存者偏差。
 
 
@@ -103,33 +103,46 @@
 - `L229` **def meta_path(v: str, code: str) -> str**
 - `L233` **def csv_path(v: str, code: str) -> str**
 - `L237` **def _meta_from_frame(code, df, path, v, requested_beg, requested_end, note="") -> dict**
-- `L255` **def read_meta(v: str, code: str) -> dict | None**
-- `L267` **def _record(v: str, meta: dict) -> None**
-- `L275` **def load_frame(v: str, code: str, verify: bool = True) -> pd.DataFrame**
+- `L256` **def read_meta(v: str, code: str) -> dict | None**
+- `L268` **def _record(v: str, meta: dict) -> None**
+- `L276` **def load_frame(v: str, code: str, verify: bool = True) -> pd.DataFrame**
   　读某个版本的缓存，并按 metadata 校验 sha256 与行数。
-- `L295` **def _download(code: str, beg: str, end: str, fqt: int = 1, sid: str | None = None) -> pd.DataFrame**
-- `L315` **def _merge(old: pd.DataFrame | None, new: pd.DataFrame, code: str) -> tuple[pd.DataFrame, list]**
+- `L296` **def _download(code: str, beg: str, end: str, fqt: int = 1, sid: str | None = None) -> pd.DataFrame**
+- `L316` **def _merge(old: pd.DataFrame | None, new: pd.DataFrame, code: str) -> tuple[pd.DataFrame, list]**
   　合并新旧数据，返回 (合并结果, 被改写的日期列表)。
-- `L335` **def fetch_bars(code: str, beg: str = "20100101", end: str = "20500101",
+- `L336` **def fetch_bars(code: str, beg: str = "20100101", end: str = "20500101",
                fqt: int = 1, sid: str | None = None, refresh: bool = False,
-               version: str | None = None, verify: bool = True) -> pd.DataFrame**
+               version: str | None = None, verify: bool = True,
+               allow_new_version: bool = True) -> pd.DataFrame**
   　取日线，返回**该版本内该标的的全部**数据（不是只返回请求区间）。
-- `L391` **def _write_version_frame(v: str, code: str, df: pd.DataFrame, beg: str, end: str, note: str = "")**
-- `L399` **def _norm_date(s: str) -> str**
-- `L411` **def _compact(s: str) -> str**
-- `L419` **class Panel**
+- `L356` **def _fetch_bars_core(code: str, beg: str, end: str, fqt: int = 1, sid: str | None = None,
+                     refresh: bool = False, version: str | None = None,
+                     verify: bool = True, allow_new_version: bool = True)**
+  　返回 (数据, 数据实际来自哪个版本)。load_panel 靠第二个返回值做事务式校验。
+- `L413` **def _write_version_frame(v: str, code: str, df: pd.DataFrame, beg: str, end: str, note: str = "")**
+- `L424` **def _norm_date(s: str) -> str**
+- `L436` **def _compact(s: str) -> str**
+- `L444` **class Panel**
   　多标的对齐面板。所有字段 index=交易日, columns=代码。
-  - `L432` def dates(self) -> pd.DatetimeIndex
-  - `L435` def returns(self) -> pd.DataFrame
-- `L439` **def check_frame(df: pd.DataFrame, code: str = "") -> list[str]**
+  - `L457` def dates(self) -> pd.DatetimeIndex
+  - `L460` def returns(self) -> pd.DataFrame
+- `L464` **def check_frame(df: pd.DataFrame, code: str = "") -> list[str]**
   　单标的完整性检查，返回问题描述列表（空列表 = 干净）。
-- `L474` **def known_gaps() -> dict**
+- `L499` **def known_gaps() -> dict**
   　已知行情缺口白名单（data/known_gaps.json）。缺了列表外的新日期要当问题看。
-- `L484` **def _panel_missing(panel: Panel) -> dict**
+- `L509` **def _panel_missing(panel: Panel) -> dict**
   　以所有标的日期的并集为参照，找每个标的在自己存续期内的缺失日。
-- `L512` **def load_panel(codes, beg: str = "20100101", end: str = "20500101",
-               refresh: bool = False, version: str | None = None) -> Panel**
+- `L537` **def _frames_to_panel(frames: dict, v: str) -> Panel**
+- `L547` **def load_panel(codes, beg: str = "20100101", end: str = "20500101",
+               refresh: bool = False, version: str | None = None,
+               max_reloads: int = 3) -> Panel**
   　把多个标的拼成对齐面板。
+- `L604` **class PanelValidationError(DataIntegrityError)**
+  　面板存在必须阻断回测的问题。
+- `L608` **def _check_panel_frame(panel: Panel, code: str) -> tuple[list, list]**
+  　返回 (blocking, warnings)。分类原则：错的数据会算错钱 → blocking；已知缺口 → warning。
+- `L669` **def validate_panel(panel: Panel, raise_on_blocking: bool = True) -> dict**
+  　统一的数据质量分级入口。
 
 常量：
 - `KLINE_URL` = `'https://push2his.eastmoney.com/api/qt/stock/kline/get'`
@@ -149,15 +162,24 @@
 
 ### quant/engine.py
 
-- `L21` **class Costs**
-  - `L30` def buy_cost(self, amount: float, code: str = "") -> float
-  - `L36` def sell_cost(self, amount: float, code: str = "") -> float
-- `L43` **def is_fund(code: str) -> bool**
+- `L27` **class Costs**
+  - `L36` def buy_cost(self, amount: float, code: str = "") -> float
+  - `L42` def sell_cost(self, amount: float, code: str = "") -> float
+- `L49` **def is_fund(code: str) -> bool**
   　ETF/LOF：免印花税、免过户费。沪市 5 开头，深市 15/16/18 开头。
-- `L50` **class Result**
-- `L57` **def _floor_lot(x: np.ndarray | float, lot: int) -> np.ndarray | int**
-- `L66` **def run(panel, target: pd.DataFrame, costs: Costs | None = None,
-        capital: float = 1_000_000.0) -> Result**
+- `L56` **class AccountState**
+  　账户状态快照。跨折继承靠它：现金、持仓、可卖数量、成本价、最近有效价。
+  - `L65` def flat(cls, n_codes: int, cash: float) -> "AccountState"
+  - `L70` def copy(self) -> "AccountState"
+  - `L74` def value(self, prices: np.ndarray) -> float
+- `L79` **class Result**
+- `L88` **def _floor_lot(x: np.ndarray | float, lot: int) -> np.ndarray | int**
+- `L97` **def capacity_shares(volume_hands: float, costs: Costs) -> int**
+  　当日能成交的股数上限。东财 volume 字段单位是「手」=100 股。
+- `L107` **def _ensure_valid(panel) -> None**
+  　正式回测入口的数据质量闸门：有 blocking 问题直接抛异常（R3）。
+- `L115` **def run(panel, target: pd.DataFrame, costs: Costs | None = None,
+        capital: float = 1_000_000.0, state: AccountState | None = None) -> Result**
   　target: index=交易日, columns=代码, 值=目标权重(0~1)，剩余为现金。
 
 
@@ -184,18 +206,22 @@
 
 ### quant/walkforward.py
 
-- `L22` **def _slice_panel(panel, start, end)**
-- `L31` **def backtest(panel, strat_fn, params, costs, capital=1_000_000.0)**
-- `L36` **def _metrics_between(equity: pd.Series, start, end) -> dict**
+- `L26` **def _slice_panel(panel, start, end)**
+- `L35` **def backtest(panel, strat_fn, params, costs, capital=1_000_000.0, state=None)**
+- `L40` **def _metrics_between(equity: pd.Series, start, end) -> dict**
   　只在 [start, end] 上算指标；预热区间的盈亏不计入。
-- `L44` **def optimize(panel, strat: Strategy, costs, capital=1_000_000.0, metric="夏普",
-             eval_from=None, eval_to=None)**
+- `L48` **def optimize(panel, strat: Strategy, costs, capital=1_000_000.0, metric="夏普",
+             eval_from=None, eval_to=None, strict: bool = False)**
   　样本内按指标挑最优参数。
-- `L77` **def stability(folds: pd.DataFrame, grid: dict) -> pd.DataFrame**
+- `L94` **def stability(folds: pd.DataFrame, grid: dict) -> pd.DataFrame**
   　参数稳定性：每个参数在折间取过哪些值、改了几次。
-- `L98` **def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
-                 train_years=3, min_train_years=2)**
-  　逐年滚动。返回 dict(oos_equity, folds, full_best, stability, ...)。
+- `L115` **def _plan(panel, strat, costs, capital, train_years, min_train_years,
+          params_for_year, strict)**
+  　先决定每折用哪组参数、哪一段是测试期。这些决策只用测试年开始之前的数据。
+- `L151` **def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
+                 train_years=3, min_train_years=2, params_for_year=None,
+                 strict: bool = False)**
+  　逐年滚动的**连续账户**回测。
 
 常量：
 - `WARM_DAYS` = `560`
@@ -219,18 +245,18 @@
 - `L109` **def compare(panel, code: str, label: str, oos_equity: pd.Series,
             costs, capital: float = 1_000_000.0, trades=None) -> Comparison**
   　把「策略样本外」和「同窗口买入持有」放在同一把尺子上量。
-- `L146` **def compare_table(comparisons, names: dict | None = None) -> pd.DataFrame**
+- `L154` **def compare_table(comparisons, names: dict | None = None) -> pd.DataFrame**
 
 
 ### quant/metrics.py
 
 - `L11` **def drawdown(equity: pd.Series) -> pd.Series**
 - `L16` **def perf(equity: pd.Series, rf: float = 0.0) -> dict**
-- `L45` **def yearly(equity: pd.Series) -> pd.DataFrame**
+- `L46` **def yearly(equity: pd.Series) -> pd.DataFrame**
   　逐年收益。用**日收益连乘**，不再用 g.iloc[-1]/g.iloc[0]-1
-- `L60` **def turnover_ratio(trades: pd.DataFrame, equity: pd.Series) -> float**
+- `L61` **def turnover_ratio(trades: pd.DataFrame, equity: pd.Series) -> float**
   　年化换手 = 年化双边成交额 / 平均净值。
-- `L72` **def summarize(equity: pd.Series, trades: pd.DataFrame | None = None) -> dict**
+- `L73` **def summarize(equity: pd.Series, trades: pd.DataFrame | None = None) -> dict**
 
 常量：
 - `TRADING_DAYS` = `252`
@@ -396,11 +422,11 @@
 
 ### scripts/make_audit.py
 
-- `L466` **def md(sections)**
-- `L495` **def inline(text)**
+- `L524` **def md(sections)**
+- `L553` **def inline(text)**
   　极简行内标记：**粗体** 与 `代码`。
-- `L509` **def to_html(sections)**
-- `L550` **def main()**
+- `L567` **def to_html(sections)**
+- `L608` **def main()**
 
 常量：
 - `ROOT` = `os.path.dirname(os.path.dirname(os.path.abspath(__file__)))`
@@ -446,9 +472,17 @@
 
 ### tests/conftest.py
 
-- `L17` **def make_panel(start="2012-01-02", end="2020-12-31", seed=11, drift=0.0005, vol=0.010)**
+- `L19` **def make_panel(start="2012-01-02", end="2020-12-31", seed=11, drift=0.0005, vol=0.010)**
   　构造一只「像样」的合成标的：工作日日历、随机游走收盘价、开盘带跳空。
-- `L40` **def panel()**
+- `L41` **def make_panel_multi(codes=("AAA", "BBB"), start="2015-01-05", end="2019-12-31",
+                     seed=7, vol=0.010, volume=1e7)**
+  　多标的合成面板。第 k 只标的用略高的漂移，保证相关性不为 1。
+- `L62` **def flat_panel(n=12, price=10.0, volume=1e6, start="2021-01-04", code="AAA")**
+  　价格恒定的面板：用来单测成交量约束 / 成交价规则，涨跌不影响判断。
+- `L72` **def panel()**
+- `L76` **def _frame(dates, base=10.0, step=0.1)**
+- `L85` **def store()**
+  　独立的临时数据仓库：把 datastore 的三个路径指到项目内的 .tmp_test 下。
 
 常量：
 - `ROOT` = `os.path.dirname(os.path.dirname(os.path.abspath(__file__)))`
@@ -476,17 +510,17 @@
 - `L28` **def test_warmup_does_not_score(panel)**
   　每折的「样本内夏普」必须等于：同一份 [预热+训练] 数据跑出来、但只在训练窗口上算的夏普。
 - `L60` **def test_first_oos_day_return_kept(panel)**
-  　每折第一个样本外交易日的盈亏必须在净值里，不能被归一到 1.0 抹掉。
-- `L93` **def test_old_style_renormalisation_would_lose_first_day(panel)**
+  　样本外第一天的盈亏必须真的在净值里。
+- `L109` **def test_old_style_renormalisation_would_lose_first_day(panel)**
   　对照实验：旧口径 eq/eq.iloc[0] 拼接会漏掉首日，新口径不会。
-- `L111` **def test_fold_state_is_inherited(panel)**
+- `L127` **def test_fold_state_is_inherited(panel)**
   　净值水平逐折继承：最终净值 = 首折起点 × 各次日收益连乘。
-- `L134` **def test_later_data_does_not_rewrite_past(panel)**
+- `L150` **def test_later_data_does_not_rewrite_past(panel)**
   　把数据截断到 2018 年底重跑，2018 年及以前的样本外净值必须逐点相同。
-- `L144` **def test_no_trade_before_its_signal_and_only_t_plus_1(panel)**
+- `L160` **def test_no_trade_before_its_signal_and_only_t_plus_1(panel)**
   　T+1：第 i 日收盘给的权重，只允许在第 i+1 日开盘成交；信号日当天不能成交。
-- `L161` **def test_concat_has_no_gaps_or_duplicates(panel)**
-- `L174` **def test_flat_year_fold_is_kept(panel)**
+- `L177` **def test_concat_has_no_gaps_or_duplicates(panel)**
+- `L191` **def test_flat_year_fold_is_kept(panel)**
   　整年空仓（日收益全为 0）也是一折，必须保留：否则不同策略的窗口对不齐。
 
 常量：
@@ -498,10 +532,10 @@
 
 - `L21` **def two_code_panel(seed=5)**
   　A 从头就有数据；B 直到 2012-05-28 才上市（之前是 NaN 空行）。
-- `L43` **def compare_helpers(close, open_, high, low, vol)**
-- `L49` **def test_own_trims_leading_nan()**
-- `L58` **def test_strategy_and_bench_share_window()**
-- `L74` **def test_calendar_vs_own_changes_first_oos_year()**
+- `L45` **def compare_helpers(close, open_, high, low, vol)**
+- `L51` **def test_own_trims_leading_nan()**
+- `L60` **def test_strategy_and_bench_share_window()**
+- `L78` **def test_calendar_vs_own_changes_first_oos_year()**
 
 常量：
 - `COSTS` = `engine.Costs()`

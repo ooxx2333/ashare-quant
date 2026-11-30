@@ -126,16 +126,24 @@ def compare(panel, code: str, label: str, oos_equity: pd.Series,
         return Comparison(code, label, (None, None), capital, ver)
     start, end = eq_s.index[0], eq_s.index[-1]
 
-    # 同窗口基准：同一份数据、同一资金、同一成本、同一有效交易日
+    # 同窗口基准：同一份数据、同一资金、同一成本、同一有效交易日。
+    # eq_s 的第一条是「OOS 开始前一天的账户价值（全现金）」，基准也从同一天、
+    # 同样全现金开始 —— 两边起始账户状态一致（P0-4 / R4）。
     win = trim(sub, start, end)
     b_win = buy_hold(win, costs, capital)
+    if not eq_s.index.equals(b_win.equity.index):
+        raise ValueError(
+            "策略与基准的交易日索引不一致："
+            f"策略 {len(eq_s)} 天（{start.date()}~{end.date()}）、"
+            f"基准 {len(b_win.equity)} 天，不能直接比"
+        )
     # 全样本基准：该标的自身全部历史（已去掉上市前空行），只作参考，不用于比较
     b_full = buy_hold(sub, costs, capital)
 
     return Comparison(
         code=code, label=label, window=(start, end), capital=capital,
         data_version=ver,
-        strat=metrics.summarize(eq_s * capital, trades),  # 乘回资金，换手率才有正确的分母
+        strat=metrics.summarize(eq_s, trades),  # 已是绝对净值，换手率分母直接可用
         bench_window=metrics.summarize(b_win.equity),
         bench_full=metrics.summarize(b_full.equity),
         eq_strat=eq_s,

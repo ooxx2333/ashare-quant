@@ -34,8 +34,10 @@ def two_code_panel(seed=5):
         out[code] = a
     close = pd.DataFrame(out)
     open_ = close.shift(1).fillna(close) * 1.001
-    high = close * 1.005
-    low = close * 0.995
+    # OHLC 必须自洽：high 不低于 max(open, close)，low 不高于 min(open, close)，
+    # 否则 validate_panel 会正确地把它当成坏数据阻断（这里以前就是这么写错的）
+    high = np.maximum(open_, close) * 1.005
+    low = np.minimum(open_, close) * 0.995
     vol = close.notna().astype(float) * 1e7
     return compare_helpers(close, open_, high, low, vol)
 
@@ -63,7 +65,9 @@ def test_strategy_and_bench_share_window():
     oos = wf["oos_equity"]
 
     c = compare.compare(panel, "BBB", "双均线", oos, COSTS, CAP, trades=wf["trades"])
+    # 窗口 = 策略样本外序列的首尾（首条是 OOS 前一天的初始基准净值，两边都有这一天）
     assert c.window == (oos.index[0], oos.index[-1])
+    assert c.eq_strat.index.equals(c.eq_bench.index)
     assert c.strat["交易日数"] == c.bench_window["交易日数"] == len(oos)
     # 基准在全样本（标的自有历史，不含上市前空行）上重跑，交易日数 = 自有历史天数
     assert c.bench_full["交易日数"] == len(sub.close)
@@ -76,8 +80,8 @@ def test_calendar_vs_own_changes_first_oos_year():
     strat = Strategy("ma", ma_cross, {"fast": [5], "slow": [20]}, "x")
     by_cal = walkforward.walk_forward(compare.single(panel, "BBB"), strat, COSTS, capital=CAP)
     by_own = walkforward.walk_forward(compare.own(panel, "BBB"), strat, COSTS, capital=CAP)
-    # 用面板日历：上市前的空行把「预热 250 天」的检查凑满，样本外被提前到 2016
-    assert by_cal["oos_equity"].index[0].year == 2016
-    # 用标的自有区间：2012-05 才有数据，够不着 2016 折要求的预热，样本外从 2017 开始
-    assert by_own["oos_equity"].index[0].year == 2017
+    # 用面板日历：上市前的空行把「预热 250 天」的检查凑满，第一折被提前到 2016
+    assert int(by_cal["folds"]["测试年"].min()) == 2016
+    # 用标的自有区间：2012-05 才有数据，够不着 2016 折要求的预热，第一折从 2017 开始
+    assert int(by_own["folds"]["测试年"].min()) == 2017
     assert by_own["oos_equity"].index[0] > by_cal["oos_equity"].index[0]

@@ -23,7 +23,7 @@ import pandas as pd
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from quant import compare, data, engine, metrics, report, strategies, walkforward
+from quant import compare, data, engine, metrics, pipeline, report, strategies, walkforward
 from quant.engine import Costs
 
 ASSETS = [
@@ -65,16 +65,16 @@ def main():
     print(f"== 拉取数据 ==  资金 {args.capital:,.0f}  滑点 {costs.slippage_bps}bp  "
           f"佣金 {costs.commission*1e4:.2f}‱（最低 {costs.min_commission:.0f} 元）  "
           f"股票印花税 {costs.stamp_duty*1e4:.1f}‱ / ETF 免征")
-    panel = data.load_panel([c for c, _ in ASSETS], beg="20100101", refresh=args.refresh)
+    # 正式回测入口：加载 + 数据质量分级。blocking 级问题在这里就会抛异常，
+    # 不会再出现「数据坏了但报告照常生成」（P0-4 / R3）。
+    panel = pipeline.load_checked_panel([c for c, _ in ASSETS], beg="20100101",
+                                        refresh=args.refresh)
     names = dict(ASSETS)
     print(f"   数据版本 {panel.version}   {panel.close.shape[1]} 个标的, "
           f"{panel.close.shape[0]} 个交易日, "
           f"{panel.close.index[0].date()} ~ {panel.close.index[-1].date()}")
-    for c in panel.codes:
-        miss = panel.issues.get(f"missing:{c}", {})
-        if miss.get("unexpected"):
-            print(f"   [警告] {c} 有 {miss['unexpected']} 个白名单外的缺失交易日 "
-                  f"{miss.get('unexpected_examples')}")
+    for w in getattr(panel, "warnings", []):
+        print(f"   [warn] {w}")
 
     strats = list(strategies.STRATEGIES.items())
     if args.quick:
@@ -106,8 +106,7 @@ def main():
             # 全样本最优参数的样本内表现（对照过拟合）
             is_res = walkforward.backtest(sub, strat.fn, wf["full_best"], costs, args.capital)
             is_m = metrics.summarize(is_res.equity, is_res.trades)
-            oos_m = (metrics.summarize(oos * args.capital, wf.get("trades"))
-                     if len(oos) > 2 else {})
+            oos_m = (metrics.summarize(oos, wf.get("trades")) if len(oos) > 2 else {})
             cmp_ = compare.compare(panel, code, strat.desc.split("：")[0], oos, costs,
                                    args.capital, trades=wf.get("trades"))
             results[(code, name)] = {
@@ -115,6 +114,7 @@ def main():
                 "oos_eq": norm(oos) if len(oos) else pd.Series(dtype=float),
                 "folds": wf["folds"], "best": wf["full_best"], "cmp": cmp_,
                 "stability": wf.get("stability"), "window": cmp_.window,
+                "failures": wf.get("optimize_failures") or [],
             }
             if len(oos):
                 oos_by_strat.setdefault(name, {})[code] = norm(oos)
@@ -253,6 +253,35 @@ def main():
                             "跳变率": x["跳变率"]})
     stab_df = pd.DataFrame(st_rows)
 
+    # 账户连续性核对：每折「期末现金/持仓」与下一折「起始现金/持仓」必须严格相等
+    cont_rows, fail_rows = [], []
+    for (code, key), r in results.items():
+        if key == "buy_hold" or r["folds"] is None or not len(r["folds"]):
+            continue
+        f = r["folds"].reset_index(drop=True)
+        for i, x in f.iterrows():
+            nxt = f.iloc[i + 1] if i + 1 < len(f) else None
+            cash_ok = "-" if nxt is None else (
+                "衔接" if abs(float(x["期末现金"]) - float(nxt["起始现金"])) < 1e-6 else "断点")
+            pos_ok = "-" if nxt is None else (
+                "衔接" if abs(float(x["期末持仓数"]) - float(nxt["起始持仓数"])) < 1e-9 else "断点")
+            cont_rows.append({
+                "标的": names.get(code, code), "策略": r["label"], "测试年": int(x["测试年"]),
+                "起始日期": x["起始日期"], "期末日期": x["期末日期"],
+                "起始现金": round(float(x["起始现金"]), 2), "期末现金": round(float(x["期末现金"]), 2),
+                "起始持仓数": round(float(x["起始持仓数"]), 2),
+                "期末持仓数": round(float(x["期末持仓数"]), 2),
+                "现金衔接": cash_ok, "持仓衔接": pos_ok,
+                "失败组合数": int(x.get("失败组合数") or 0),
+            })
+        for fail in (r.get("failures") or []):
+            fail_rows.append({"标的": names.get(code, code), "策略": r["label"],
+                              "参数": str(fail.get("params")), "类型": fail.get("type"),
+                              "原因": str(fail.get("message"))[:120]})
+    cont_df = pd.DataFrame(cont_rows)
+    fail_df = pd.DataFrame(fail_rows)
+    breaks = int((cont_df["现金衔接"] == "断点").sum() + (cont_df["持仓衔接"] == "断点").sum()) if len(cont_df) else 0
+
     # ---- HTML ----
     sections = [
         {"heading": "一句话结论",
@@ -293,6 +322,22 @@ def main():
          "text": "每张图里最高的一条是买入持有（全样本归一），其余是各策略的滚动样本外。"
                  "注意 2015 和 2018 两段——择时策略的价值通常体现在那里，但代价是踏空与成本。",
          "images": [(imgs.get(f"oos_{c}"), f"{l}（{c}）滚动样本外净值") for c, l in ASSETS if imgs.get(f"oos_{c}")]},
+        {"heading": "账户连续性：跨折继承现金与持仓（P0-4 / R1）",
+         "text": "样本外不是「每年开一个新账户」，而是<strong>同一个账户</strong>被一条连续的目标权重时间轴驱动："
+                 "第 y 年的参数在「测试年前最后一个交易日收盘」产生信号、在「测试年第一个交易日开盘」成交，"
+                 "现金、持仓、T+1 可卖数量全部从上一年继承下来。下表每一折都核对"
+                 "「上一折期末现金/持仓 = 下一折起始现金/持仓」，出现断点会直接在「衔接」列暴露出来。",
+         "tables": [("逐折账户状态", report.table_html(
+             cont_df, ("起始现金", "期末现金", "起始持仓数", "期末持仓数"), (), ("测试年",)))] if len(cont_df) else [],
+         "note": f"断点 {breaks} 处（应为 0）。起始值取的是「测试年开始前一天收盘」的账户状态，"
+                 "所以相邻两折必然严格相等；样本外净值的第一条也是这一天（全现金），"
+                 "基准从同一天、同样全现金开始。"},
+        {"heading": "参数优化失败披露（P0-4 / R7）",
+         "text": f"本轮总共 {sum(len(r.get('failures') or []) for r in results.values())} 个参数组合在优化时失败。"
+                 "旧实现用 `except Exception: continue` 把它们悄悄丢掉，等于在一个不完整的候选集里挑参数；"
+                 "现在每个失败组合的参数、异常类型、原因都在下表，报告也会给出成功/失败数量。",
+         "tables": [("失败的参数组合", report.table_html(fail_df, (), (), ()))] if len(fail_df) else [],
+         "note": "失败数为 0 说明本轮所有参数组合都成功算完；非 0 时结论只在「剩下的组合」里成立，必须这样引用。"},
         {"heading": "参数稳定性（审计 S3 的修复）",
          "text": "看「各年取值」就知道样本外为什么失效：同一策略相邻年份选出来的参数经常跳变。"
                  "跳变率越高，说明这个参数越像是噪声，而不是信号。",
@@ -329,6 +374,10 @@ def main():
         yearly_df.to_csv(os.path.join(report.OUT_DIR, "yearly.csv"), index=False, encoding="utf-8-sig")
     if len(stab_df):
         stab_df.to_csv(os.path.join(report.OUT_DIR, "stability.csv"), index=False, encoding="utf-8-sig")
+    if len(cont_df):
+        cont_df.to_csv(os.path.join(report.OUT_DIR, "continuity.csv"), index=False, encoding="utf-8-sig")
+    if len(fail_df):
+        fail_df.to_csv(os.path.join(report.OUT_DIR, "optimize_failures.csv"), index=False, encoding="utf-8-sig")
 
 
 if __name__ == "__main__":

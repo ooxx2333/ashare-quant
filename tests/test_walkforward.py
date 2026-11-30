@@ -58,36 +58,52 @@ def test_warmup_does_not_score(panel):
 
 # ---------------------------------------------------------------- 2. 每折首日收益保留
 def test_first_oos_day_return_kept(panel):
-    """每折第一个样本外交易日的盈亏必须在净值里，不能被归一到 1.0 抹掉。"""
+    """样本外第一天的盈亏必须真的在净值里。
+
+    P0-4 之后 oos_equity 的第一条是「OOS 开始前一天的账户价值」（全现金 = 本金），
+    第二天才是第一个 OOS 交易日 —— 这样 pct_change 不会把它吃掉（R5）。
+    """
     wf = _wf(panel)
     oos = wf["oos_equity"]
     years = list(wf["folds"]["测试年"])
 
-    # 第一折：净值序列的第一个点 = level(1.0) × (1 + 首日收益)，所以不一定等于 1
-    first_seg = oos.loc[str(years[0])]
-    first_params = wf["folds"].iloc[0]
-    warm = pd.Timestamp(f"{years[0] - 3}-01-01") - pd.Timedelta(days=walkforward.WARM_DAYS)
-    res = walkforward.backtest(walkforward._slice_panel(panel, warm, oos.index[-1]),
-                               ma_cross, {"fast": int(first_params["fast"]),
-                                          "slow": int(first_params["slow"])}, COSTS, CAP)
-    r = res.equity.dropna().pct_change()
-    r0 = float(r.loc[first_seg.index[0]])
-    assert first_seg.iloc[0] == pytest.approx(1.0 * (1 + r0), rel=1e-9)
+    assert float(oos.iloc[0]) == pytest.approx(CAP), "第一条必须是初始基准净值（全现金）"
 
-    # 后续每折：进入该年的第一笔净值 = 上一折最后净值 × (1 + 该年首日收益)
-    for y in years[1:]:
-        seg = oos.loc[str(y)]
+    # 第一折：把「第一个 OOS 交易日的盈亏」按逐笔成交独立对账 ——
+    # 昨日持仓的市值变动 + 当日每笔成交的 (收盘价 − 成交价) 方向盈亏 − 手续费。
+    first_seg = oos.loc[str(years[0])]
+    d0, base_day = first_seg.index[0], oos.index[0]
+    code = panel.close.columns[0]
+    px0 = float(panel.close.loc[base_day, code])
+    px1 = float(panel.close.loc[d0, code])
+    sh0 = float(wf["oos_positions"].loc[base_day].sum())
+    # 统一「全现金起点」（R4 方案 A）：基准日之前账户是纯现金，第一天开盘才建仓，
+    # 和同窗口买入持有基准完全一样，这样两边的第一日收益才可比。
+    assert sh0 == 0.0
+    tr0 = wf["trades"]
+    tr0 = tr0[pd.to_datetime(tr0["date"]) == d0]
+    pnl = sh0 * (px1 - px0)
+    for _, t in tr0.iterrows():
+        sign = 1.0 if t["side"] == "BUY" else -1.0
+        pnl += sign * float(t["qty"]) * (px1 - float(t["price"]))
+        pnl -= float(t["fee"])
+    assert float(oos.loc[d0] - oos.loc[base_day]) == pytest.approx(pnl, rel=1e-9)
+    r0 = float(oos.loc[d0] / oos.loc[base_day] - 1)
+    assert r0 != 0.0, "首日收益不能被结构性置零"
+
+    # 后续每折：折首日收益 = 该日净值 / 上折最后一日净值 - 1，且必须与 folds 里
+    # 记录的「样本外收益」串联一致（首日没有被丢掉，也没有被重复计算）
+    nonzero = 0
+    for _, row in wf["folds"].iterrows():
+        seg = oos.loc[str(int(row["测试年"]))]
         before = oos.loc[oos.index < seg.index[0]]
         assert len(before)
         r0 = float(seg.iloc[0] / before.iloc[-1] - 1)
-        # 与该年真正的行情对得上：首日收益不可能被结构性置零后仍恰好等于真实值
-        row = wf["folds"].set_index("测试年").loc[y]
-        warm = pd.Timestamp(f"{int(y) - 3}-01-01") - pd.Timedelta(days=walkforward.WARM_DAYS)
-        res = walkforward.backtest(walkforward._slice_panel(panel, warm, seg.index[-1]),
-                                   ma_cross, {"fast": int(row["fast"]),
-                                              "slow": int(row["slow"])}, COSTS, CAP)
-        rr = res.equity.dropna().pct_change()
-        assert r0 == pytest.approx(float(rr.loc[seg.index[0]]), rel=1e-9)
+        if abs(r0) > 1e-12:
+            nonzero += 1
+        assert float(seg.iloc[-1]) == pytest.approx(
+            float(before.iloc[-1]) * (1 + float(row["样本外收益"])), rel=1e-3)
+    assert nonzero >= 1, "所有折首日收益都为 0，说明首日又被抹掉了"
 
 
 def test_old_style_renormalisation_would_lose_first_day(panel):
@@ -122,7 +138,7 @@ def test_fold_state_is_inherited(panel):
 
     # 逐折核对：第 k 折末 = 第 k-1 折末 × (1 + 第 k 折收益)
     # FIXME: folds 里的「样本外收益」四舍五入到 4 位，连乘会有 1e-4 量级的累计误差
-    level = 1.0
+    level = float(oos.iloc[0])          # 初始基准净值（全现金）
     for _, row in wf["folds"].iterrows():
         seg = oos.loc[str(int(row["测试年"]))]
         level = level * (1 + float(row["样本外收益"]))
@@ -164,10 +180,11 @@ def test_concat_has_no_gaps_or_duplicates(panel):
     assert oos.index.is_unique
     assert oos.index.is_monotonic_increasing
     years = [int(y) for y in wf["folds"]["测试年"]]
-    assert sorted(set(oos.index.year)) == years
-    # 每一折的交易日数加起来必须正好等于整条样本外序列（不重不漏）
+    # 第一条是 OOS 开始前一天的初始基准净值，它落在第一折前一年
+    assert sorted(set(oos.index.year)) == [years[0] - 1] + years
+    # 每一折的交易日数加起来，加上那条基准净值，正好等于整条样本外序列（不重不漏）
     total = sum(len(oos.loc[str(y)]) for y in years)
-    assert total == len(oos)
+    assert total + 1 == len(oos)
 
 
 # ---------------------------------------------------------------- 6. 空仓年份不被丢弃
@@ -196,5 +213,6 @@ def test_flat_year_fold_is_kept(panel):
     assert odd, "合成数据应包含奇数年"
     for y in odd:
         assert float(folds.loc[y, "样本外收益"]) == pytest.approx(0.0, abs=1e-12)
-    # 样本外序列覆盖所有折的年份，一年都不少
-    assert sorted(set(wf["oos_equity"].index.year)) == sorted(int(y) for y in folds.index)
+    # 样本外序列覆盖所有折的年份（外加第一折前一年的那条初始基准净值），一年都不少
+    assert sorted(set(wf["oos_equity"].index.year)) == [min(int(y) for y in folds.index) - 1] + \
+        sorted(int(y) for y in folds.index)

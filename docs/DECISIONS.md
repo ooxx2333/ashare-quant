@@ -62,3 +62,21 @@
 - **决定**：`scripts/bootstrap_test_deps.py` 用 urllib 拉纯 Python wheel 解压到 `.pystdeps/`，
   跑测试时设 `PYTHONPATH` 并加 `-p no:cacheprovider`（沙箱不让建 `.pytest_cache`）。
 - **代价**：不是标准流程，换机器要重跑引导脚本；版本升级要手动改镜像文件名。
+
+## ADR-010 滚动样本外是一个连续账户，统一全现金起点
+
+- **背景**：旧实现每折从预热期重新开账户，样本外第一天继承的是「预热期用该折参数建好的持仓」——
+  参数回到了过去；基准则各自从窗口起点建仓，两者起始账户状态不同，首日收益与超额都受影响。
+- **决定**：①参数只在「测试年前一交易日收盘」生效、次日开盘成交，`engine.run` 一次跑完全部年份，
+  现金/持仓/T+1 可卖/成本跨折继承；②策略与基准都从 OOS 前一天的**全现金 100 万**开始，
+  并在 `compare()` 里断言两者交易日索引完全相同。
+- **代价**：OOS 净值序列多一条「基准日」行（首值 = 100 万），`pct_change()` 首日收益天然保留；
+  基准年化因此变化（510300 4.71%→4.84%、159915 0.93%→-0.24%），必须把这当成修复而不是策略改善来解释。
+
+## ADR-011 数据完整性分 blocking / warnings 两级，blocking 阻断回测
+
+- **背景**：旧 `load_panel` 只把问题记进 `panel.issues`，坏 OHLC 也能一路生成报告。
+- **决定**：`validate_panel()` 把重复日期、非正价、OHLC 关系错、成交量缺失/负数、版本不符等列为 blocking；
+  停牌零成交、>20 天空档、白名单缺口列为 warnings。正式入口 `pipeline.load_checked_panel()` 遇到
+  blocking 直接抛 `PanelValidationError`。
+- **代价**：测试用的合成行情必须自洽（`high ≥ max(open, close)`），过去几个"随便造"的 fixture 不得不修正。

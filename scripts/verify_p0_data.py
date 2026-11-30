@@ -198,11 +198,13 @@ check(ds._sha256_file(os.path.join(ds.LEGACY_BAR_DIR, "510300.csv"))
 
 panel = ds.load_panel(["510300", "510500", "159915"], beg="20100101")
 print(f"  面板：{panel.version}  {panel.close.shape[0]} 个交易日")
-miss = panel.issues.get("missing:510300", {})
-check(miss.get("missing", 1) == 0, "510300 在存续期内没有缺失交易日",
-      str(miss))
+val = ds.validate_panel(panel, raise_on_blocking=False)
+check(val["blocking"] == [], "正式面板没有 blocking 级数据问题", str(val["blocking"]))
+miss = ds._panel_missing(panel)
+check(miss.get("510300", {}).get("missing", 1) == 0, "510300 在存续期内没有缺失交易日",
+      str(miss.get("510300")))
 for code in ("510500", "159915"):
-    mm = panel.issues.get(f"missing:{code}", {})
+    mm = miss.get(code, {})
     print(f"  {code} 缺失 {mm.get('missing')} 天（白名单外 {mm.get('unexpected')} 天）"
           f"  {mm.get('unexpected_examples', [])}")
     check(mm.get("unexpected", 1) == 0, f"{code} 没有白名单外的新缺口", str(mm.get("unexpected_examples")))

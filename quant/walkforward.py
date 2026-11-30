@@ -1,12 +1,16 @@
 # -*- coding: utf-8 -*-
 """滚动样本外（walk-forward）：这才是策略能不能上实盘的唯一证据。
 
-审计 S3 修了三处：
-  1. **预热不再污染打分**：挑参数时，指标只在「训练窗口 [tr_start, tr_end]」上算，
-     预热那一段（warm = tr_start - 560 天）只用来把均线喂热，不参与夏普。
-  2. **折与折之间用日收益拼接**：不再 `eq/eq.iloc[0]`（那会把每年第一个交易日的
-     盈亏结构性地抹掉），改成取含预热部分的完整净值、算日收益、跨年复利。
-  3. **参数稳定性单独出表**：记录每年选出什么参数、改了几次、改的频率。
+审计 S3 修了「预热污染打分 / 折间用 eq/eq.iloc[0] 抹掉首日 / 参数稳定性不出表」。
+P0-4（R1/R4/R5/R7）再把「账户」这件事修对：
+
+  * **一个连续账户**：不再是每折从预热期重开一笔资金，而是把每折参数对应的
+    目标权重拼成一条时间轴，一次连续回测 —— 现金、持仓、T+1 可卖数量跨折继承；
+  * **参数生效时点明确**：第 y 年的参数在「测试年前最后一个交易日收盘」产生信号、
+    在「测试年第一个交易日开盘」成交；新参数不可能回头改写历史成交；
+  * **初始基准净值**：样本外序列的第一条是 OOS 开始前一天的账户价值（全现金），
+    这样样本外第一天的收益不会被 pct_change 吃掉；
+  * **优化失败留痕**：失败参数组合记参数/异常类型/原因，成功与失败数量都进报告。
 """
 from __future__ import annotations
 
@@ -28,9 +32,9 @@ def _slice_panel(panel, start, end):
                        meta=getattr(panel, "meta", {}))
 
 
-def backtest(panel, strat_fn, params, costs, capital=1_000_000.0):
+def backtest(panel, strat_fn, params, costs, capital=1_000_000.0, state=None):
     w = strat_fn(panel, **params)
-    return engine.run(panel, w, costs=costs, capital=capital)
+    return engine.run(panel, w, costs=costs, capital=capital, state=state)
 
 
 def _metrics_between(equity: pd.Series, start, end) -> dict:
@@ -42,13 +46,17 @@ def _metrics_between(equity: pd.Series, start, end) -> dict:
 
 
 def optimize(panel, strat: Strategy, costs, capital=1_000_000.0, metric="夏普",
-             eval_from=None, eval_to=None):
+             eval_from=None, eval_to=None, strict: bool = False):
     """样本内按指标挑最优参数。
 
     eval_from/eval_to: 指标计算窗口。传了就在预热后的净值上只截这一段打分，
     避免「3 年训练 + 1.5 年预热」被悄悄当成 4.5 年样本用（审计 S3）。
+
+    strict=False：失败的参数组合跳过，但记在返回表的 `attrs["failures"]` 里，
+    报告必须披露（P0-4 / R7）；strict=True：一有异常立刻抛出。
     """
     rows = []
+    failures: list[dict] = []
     for p in iter_grid(strat.grid):
         if strat.name == "ma_cross" and p["fast"] >= p["slow"]:
             continue
@@ -58,15 +66,24 @@ def optimize(panel, strat: Strategy, costs, capital=1_000_000.0, metric="夏普"
                 m = _metrics_between(res.equity, eval_from, eval_to or res.equity.index[-1])
             else:
                 m = metrics.summarize(res.equity, res.trades)
-        except Exception:
+        except Exception as exc:                       # noqa: BLE001
+            if strict:
+                raise
+            failures.append({"params": dict(p), "type": type(exc).__name__,
+                             "message": str(exc)[:300]})
             continue
         if not m or m.get(metric) is None or not np.isfinite(m[metric]):
+            failures.append({"params": dict(p), "type": "NoMetric",
+                             "message": f"{metric} 非有限值或样本不足"})
             continue
         rows.append({**p, metric: m[metric], "年化收益": m["年化收益"],
                      "最大回撤": m["最大回撤"], "年化换手": m["年化换手"]})
     if not rows:
-        return None, float("-inf"), pd.DataFrame()
+        tbl = pd.DataFrame()
+        tbl.attrs.update({"failures": failures, "n_ok": 0, "n_fail": len(failures)})
+        return None, float("-inf"), tbl
     tbl = pd.DataFrame(rows).sort_values(metric, ascending=False).reset_index(drop=True)
+    tbl.attrs.update({"failures": failures, "n_ok": len(rows), "n_fail": len(failures)})
     best = {}
     for k in strat.grid:
         v = tbl.iloc[0][k]
@@ -95,13 +112,12 @@ def stability(folds: pd.DataFrame, grid: dict) -> pd.DataFrame:
     return pd.DataFrame(out)
 
 
-def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
-                 train_years=3, min_train_years=2):
-    """逐年滚动。返回 dict(oos_equity, folds, full_best, stability, ...)。"""
+def _plan(panel, strat, costs, capital, train_years, min_train_years,
+          params_for_year, strict):
+    """先决定每折用哪组参数、哪一段是测试期。这些决策只用测试年开始之前的数据。"""
     years = sorted(set(panel.close.index.year))
-    folds, pieces, trades_all = [], [], []
-    level = 1.0
-
+    idx = panel.close.index
+    plan = []
     for y in years:
         train = [yy for yy in years if y - train_years <= yy < y]
         if len(train) < min_train_years:
@@ -110,50 +126,120 @@ def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
         tr_end = pd.Timestamp(f"{y - 1}-12-31")
         te_start = pd.Timestamp(f"{y}-01-01")
         te_end = pd.Timestamp(f"{y}-12-31")
-        if (panel.close.index < tr_start).sum() < 250:
+        if (idx < tr_start).sum() < 250:
             continue  # 起点没有足够预热数据
 
-        warm = tr_start - pd.Timedelta(days=WARM_DAYS)  # 只负责把均线喂热，不参与打分
-        pan_tr = _slice_panel(panel, warm, tr_end)
-        params, is_metric, _ = optimize(pan_tr, strat, costs, capital,
-                                        eval_from=tr_start, eval_to=tr_end)
+        fails = 0
+        if params_for_year is not None:
+            params = dict(params_for_year(y))
+            is_metric = float("nan")
+        else:
+            warm = tr_start - pd.Timedelta(days=WARM_DAYS)
+            pan_tr = _slice_panel(panel, warm, tr_end)
+            params, is_metric, tbl = optimize(pan_tr, strat, costs, capital,
+                                              eval_from=tr_start, eval_to=tr_end,
+                                              strict=strict)
+            fails = int(tbl.attrs.get("n_fail", 0)) if tbl is not None else 0
         if params is None:
             continue
+        plan.append({"year": y, "train_start": tr_start, "test_start": te_start,
+                     "test_end": te_end, "params": params, "is_metric": is_metric,
+                     "n_failed": fails})
+    return plan
 
-        pan_te = _slice_panel(panel, warm, te_end)
-        res = backtest(pan_te, strat.fn, params, costs, capital)
 
-        # 日收益 → 跨折复利。用 eq_full.pct_change() 保留该年第一个交易日的盈亏
-        eq_full = res.equity.dropna()
-        ret = eq_full.pct_change()
-        ret = ret.loc[(ret.index >= te_start) & (ret.index <= te_end)]
-        if len(ret.dropna()) < 20:
-            continue  # 该年有效交易日太少（标的不存在/停牌），这一折不成立
-        # 注意：不要因为「全年空仓、日收益全为 0」就丢掉这一折——那是策略的真实结果，
-        # 丢掉它会让样本外窗口少一整年，而且不同策略的窗口就对不齐了（纪律：同窗口才可比）。
+def walk_forward(panel, strat: Strategy, costs, capital=1_000_000.0,
+                 train_years=3, min_train_years=2, params_for_year=None,
+                 strict: bool = False):
+    """逐年滚动的**连续账户**回测。
 
-        eq_fold = level * (1 + ret.fillna(0.0)).cumprod()
+    返回 dict：
+      oos_equity   连续样本外净值（第一条是 OOS 前一天的初始净值 = capital）
+      oos_cash     每日收盘现金（用于验证折间连续）
+      oos_positions 每日收盘持仓
+      folds        每折一行（参数、收益、起止现金/持仓、失败组合数）
+      trades       样本外逐笔成交
+      plan         每折的决策计划（参数与生效窗口）
+    """
+    plan = _plan(panel, strat, costs, capital, train_years, min_train_years,
+                 params_for_year, strict)
+    idx = panel.close.index
+    if not plan:
+        empty = pd.Series(dtype=float)
+        return {"oos_equity": empty, "oos_cash": empty, "oos_positions": pd.DataFrame(),
+                "folds": pd.DataFrame(), "trades": pd.DataFrame(),
+                "stability": pd.DataFrame(), "full_best": None,
+                "full_metric": float("-inf"), "full_table": pd.DataFrame(),
+                "optimize_failures": [], "plan": plan}
+
+    first_te = plan[0]["test_start"]
+    k0 = int(idx.searchsorted(first_te))
+    run_from = idx[k0 - 1] if k0 > 0 else idx[0]   # 初始基准日：全现金那一行
+
+    # 拼一条连续的目标权重时间轴：每折参数的信号窗口 = 测试年首日前一交易日起
+    target = pd.DataFrame(0.0, index=idx, columns=panel.close.columns)
+    for k, p in enumerate(plan):
+        i0 = int(idx.searchsorted(p["test_start"]))
+        sig_start = idx[i0 - 1] if i0 > 0 else idx[0]
+        if k + 1 < len(plan):
+            i1 = int(idx.searchsorted(plan[k + 1]["test_start"]))
+            sig_end = idx[i1 - 1]
+        else:
+            sig_end = idx[-1]
+        w = strat.fn(panel, **p["params"])
+        m = (idx >= sig_start) & (idx <= sig_end)
+        target.loc[m, :] = w.reindex(idx[m], columns=panel.close.columns).to_numpy()
+
+    pan_run = _slice_panel(panel, run_from, idx[-1])
+    res = engine.run(pan_run, target.loc[pan_run.close.index],
+                     costs=costs, capital=capital)
+    eq = res.equity.dropna()
+    cash = res.cash.reindex(eq.index)
+    pos = res.positions.reindex(eq.index)
+
+    folds, pieces, trades_all = [], [], []
+    for p in plan:
+        in_year = (eq.index >= p["test_start"]) & (eq.index <= p["test_end"])
+        seg = eq[in_year]
+        if len(seg) < 20:
+            continue
+        before = eq.index[eq.index < seg.index[0]]
+        base_date = before[-1] if len(before) else None
+        base = float(eq.loc[base_date]) if base_date is not None else float(capital)
+        if base <= 0:
+            continue
+        eq_fold = seg / base
         m = metrics.perf(eq_fold)
         pieces.append(eq_fold)
-        level = float(eq_fold.iloc[-1])
-        if res.trades is not None and len(res.trades):
-            t = res.trades.copy()
-            t["date"] = pd.to_datetime(t["date"])
-            t = t.loc[(t["date"] >= te_start) & (t["date"] <= te_end)]
-            if len(t):
-                trades_all.append(t.assign(折=y))
 
-        row = {"测试年": y, **params,
-               "样本内夏普": round(is_metric, 3),
-               "样本外收益": round(float((1 + ret.fillna(0)).prod() - 1), 4),
-               "样本外夏普": round(m["夏普"], 3) if m.get("夏普") == m.get("夏普") else None,
-               "样本外回撤": round(m["最大回撤"], 4)}
+        fails = int(p["n_failed"])
+        row = {"测试年": p["year"], **p["params"],
+               "样本内夏普": round(float(p["is_metric"]), 3) if np.isfinite(p["is_metric"]) else None,
+               "样本外收益": round(float(seg.iloc[-1] / base - 1), 4),
+               "样本外夏普": round(float(m["夏普"]), 3) if m.get("夏普") is not None else None,
+               "样本外回撤": round(float(m["最大回撤"]), 4),
+               "起始日期": seg.index[0].date(), "期末日期": seg.index[-1].date(),
+               "起始现金": float(cash.loc[base_date]) if base_date is not None else float(capital),
+               "期末现金": float(cash.loc[seg.index[-1]]),
+               "起始持仓数": float(pos.loc[base_date].sum()) if base_date is not None else 0.0,
+               "期末持仓数": float(pos.loc[seg.index[-1]].sum()),
+               "失败组合数": fails}
         folds.append(row)
 
-    oos = pd.concat(pieces).sort_index() if pieces else pd.Series(dtype=float)
+    if res.trades is not None and len(res.trades):
+        t = res.trades.copy()
+        t["date"] = pd.to_datetime(t["date"])
+        t = t.loc[t["date"] >= plan[0]["test_start"]]
+        if len(t):
+            trades_all.append(t.assign(折=t["date"].dt.year))
+
+    oos = eq
     trades = pd.concat(trades_all, ignore_index=True) if trades_all else pd.DataFrame()
     full_best, full_metric, full_tbl = optimize(panel, strat, costs, capital)
     fdf = pd.DataFrame(folds)
-    return {"oos_equity": oos, "folds": fdf, "trades": trades,
+    return {"oos_equity": oos, "oos_cash": cash, "oos_positions": pos,
+            "folds": fdf, "trades": trades,
             "full_best": full_best, "full_metric": full_metric, "full_table": full_tbl,
-            "stability": stability(fdf, strat.grid)}
+            "stability": stability(fdf, strat.grid),
+            "optimize_failures": list(full_tbl.attrs.get("failures", []) or []),
+            "plan": plan}
