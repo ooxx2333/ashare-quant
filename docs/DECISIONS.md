@@ -62,3 +62,15 @@
 - **决定**：`scripts/bootstrap_test_deps.py` 用 urllib 拉纯 Python wheel 解压到 `.pystdeps/`，
   跑测试时设 `PYTHONPATH` 并加 `-p no:cacheprovider`（沙箱不让建 `.pytest_cache`）。
 - **代价**：不是标准流程，换机器要重跑引导脚本；版本升级要手动改镜像文件名。
+
+## ADR-014 GitHub 优先：交付以远端 commit 为准，不以聊天描述为准
+
+- **背景**：独立审查方（ChatGPT）不能在对话里稳定拿到完整源码附件，反复上传既慢又容易被截断；
+  而"我在聊天里说改好了"无法被验证到底改了哪一行。
+- **决定**：每轮结束必须 ①`commit`；②推到对应功能分支；③**不碰 master**（除非明确授权合并）；
+  ④交付时给「分支链接 + commit hash + 完整 diff」三件套；⑤测试、测试输出、报告、必要文档
+  一并进仓库；⑥测试没真跑就必须写"未执行"，不许写"通过"；⑦推送后停下等审查。
+  审查基准是远端 commit（例如 `.../compare/<base>...<branch>`），不是对话里的转述。
+- **代价**：每轮多两次网络往返；沙箱里 push 还要绕（`http.sslBackend=openssl` + 临时 askpass + 代理）；
+  报告与 CSV 进仓库会让仓库变大（当前约几十 MB 量级）。换来的是"每个数字都能点到那一行代码"。
+

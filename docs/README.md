@@ -23,6 +23,29 @@
 3. **数字必须能复现**：报告里的每个数都要指向一个脚本 + 一个数据版本（`data/vN`）。说不出来源的数字不许进报告。
 4. **审计发现的问题进台账**，不擅自扩大修改范围；要扩大，先在 ISSUES.md 里加一条并说明理由。
 5. **每个阶段结束更新 STATUS.md 和 CHANGELOG.md**，让「当时怎么想的」有据可查。
+6. **GitHub 优先**（见 ADR-014）：每轮结束必须 commit + 推功能分支，聊天里说的话 GitHub 上看不到就不算交付。
+
+## 一轮工作的标准动作
+
+```
+# 1. 在功能分支上干活（不要动 master）
+git checkout -b fix/xxxx        # 或 git checkout fix/xxxx
+
+# 2. 测试真的跑过（没跑就不许说通过）
+$env:PYTHONPATH="<proj>\.pystdeps"
+python -m pytest -q tests -p no:cacheprovider
+
+# 3. 提交（代码 + 测试 + 报告 + 必要文档，一起进）
+git add -A && git commit -F .tmp_commit_msg.txt && rm .tmp_commit_msg.txt
+
+# 4. 推到功能分支（沙箱里要带 askpass/openssl/proxy 三件套，见 ADR-014）
+git push origin fix/xxxx
+
+# 5. 交付时给三样东西：分支链接、commit hash、完整 diff
+```
+
+审查以**远端 commit** 为基准，不以聊天里的描述为基准。
+
 
 ## 版本与产物
 
