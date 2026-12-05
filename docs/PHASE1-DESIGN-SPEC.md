@@ -1,6 +1,6 @@
 # Phase 1 设计规格：证据积累与运行学习
 
-**版本**：v0.2-draft<br>
+**版本**：v0.3-draft<br>
 **日期**：2026-12-06<br>
 **状态**：设计稿，未生效；不构成正式协议，不授权实现、纸面跟踪或实盘<br>
 **决策依据**：用户于 2026-12-06 明确授权编写 Phase 1 设计规格，范围仅限文档；A2 已正式确认；决策备忘录 v0.3 提供背景，但本规格不复制、不修改该备忘录<br>
@@ -8,7 +8,9 @@
 **参考文档**：决策备忘录 v0.3 = `a5c5cd1c8de36e6a06357fd47fb345106061c91e`；V2 协议草案 = `c80dc45366324fd2ec0ab37fc9db0921daa37f81`；V1 封存 = `d9ac09a483aa7e8c8838b90b5f7cf66e2db2a002`，标签 `v1-sealed`<br>
 **本文件不包含**：代码、回测结果、纸面跟踪记录、正式 δ、Phase 2 协议、任何实盘授权
 
-> **v0.2-draft 修订说明（2026-12-06）**：根据独立审查，仅修正 §2.4、§4.3、§4.4、§5.1、§5.3 及附录 B/C 的统计口径与资金占位符；对应五项为：区间估计方法、A/B 回撤区分、IR/A2 口径、schema 资金占位符、日/月频 TE 样本量。P-01 至 P-17 仍未关闭，A2、九格范围与 δ 均未改动。
+> **v0.3-draft 修订说明（2026-12-06）**：在 v0.2 五项修订基础上，仅处理独立审查提出的两项非阻塞建议：①主动回撤补 `CA_0=0`、`W_0=1` 及 `DD_t^A/DD_t^B` 公式；②附录 C 区分 `0`（确认实际为零）与 `null`（未知/未发生/未确定），并增加 `null_status`。P-01 至 P-17 仍未关闭，A2、九格范围与 δ 均未改动。
+>
+> **审查状态（2026-12-06）**：独立 Auditor 对 `ac21629` 的结论为“有条件通过”。F1（T0 首月 `D_m` 基数）、F2（50,000 资本基数与逐格/共享账户）、F3（T0 后每日数据版本不可复现）为阻断项；F4–F20 为重要项。本文**未关闭** F1–F3 与 F4–F20，不得作为实现/纸面跟踪依据，也不请求验收。
 
 > **一句话**：Phase 1 的任务不是证明策略有效，而是证明这套系统能够按预先写死的规则，持续、完整、可审计地运行，并为 Phase 2 提供方差、相关性和跟踪误差的规划依据。
 
@@ -167,6 +169,10 @@ Phase 1 明确不做以下事情：
 - **主动回撤**（必须带限定词，不能裸称）：
   - **定义 A：合成主动收益曲线回撤**。`CA_t = Π(1+D_t) − 1` 的峰谷回撤。它是把每日主动收益相加后再复利的合成指数，**不等于**策略 NAV 相对基准 NAV 的真实财富路径。
   - **定义 B：相对财富曲线回撤**。令 `W_t = NAV_{s,t} / NAV_{b,t}`（同初始资金、同口径），`W_t` 的峰谷回撤。相对财富的日增长因子是 `(1+R_{s,t}) / (1+R_{b,t})`，不是 `1+D_t`；因此 A 与 B 通常不相等。
+  - 初始条件固定为 `CA_0 = 0`、`W_0 = 1`。因此：
+    `DD_t^A = (1+CA_t) / max_{0≤s≤t}(1+CA_s) − 1`；
+    `DD_t^B = W_t / max_{0≤s≤t} W_s − 1`。
+    即使首个观察日发生亏损，`W_0 = 1` 仍作为历史峰值，不得把首日之后的高点当作起点。
   - 若判断“策略相对基准的实际财富路径”，优先报告 B；A 只作为合成主动收益曲线的描述。两者不得混称为“主动回撤”。
   - 主定义 `待决`；报告最大回撤、发生区间、持续时间、恢复时间、当前回撤。
 - **换手率**：
@@ -610,8 +616,8 @@ Phase 1 记录全部九格；不增、不减、不替换、不按表现筛选。
 | 日频 TE | `stdev(D_t) × sqrt(252)` | 候选主口径 |
 | 月频 TE | `stdev(D_m) × sqrt(12)` | 交叉检查 |
 | IR（日频描述） | `mean(D_t) × 252 / σ_active,daily` | 不等于 A2 的 μ，不设门槛 |
-| 回撤 A：合成主动收益曲线 | `(1+CA_t)/(1+max_{s≤t}CA_s) − 1` | `CA_t=Π(1+D_t)−1`；仅合成曲线 |
-| 回撤 B：相对财富曲线 | `W_t = NAV_{s,t}/NAV_{b,t}`，`W_t` 峰谷回撤 | 真实相对财富路径优先用 B |
+| 回撤 A：合成主动收益曲线 | `CA_t=Π(1+D_t)−1`，`CA_0=0`；`DD_t^A=(1+CA_t)/max_{0≤s≤t}(1+CA_s)−1` | 仅合成曲线，首日亏损也从 0 起算 |
+| 回撤 B：相对财富曲线 | `W_t=NAV_{s,t}/NAV_{b,t}`，`W_0=1`；`DD_t^B=W_t/max_{0≤s≤t}W_s−1` | 真实相对财富路径优先用 B；首日亏损以 1 为峰值 |
 | 换手 | `(买入金额+卖出金额)/2/平均NAV` | 口径待决 |
 | 时间账 | 实际小时 × 折算率 | 单列，不进入 δ |
 
@@ -632,24 +638,37 @@ Phase 1 记录全部九格；不增、不减、不替换、不按表现筛选。
   "spec_sha256": "...",
   "signal": 1,
   "capital_scope": "pending_P04",
+  "null_status": {
+    "target_value": "pending_P04",
+    "cash": "pending_P04",
+    "nav": "pending_P04",
+    "price_assumption": "not_occurred",
+    "valuation_price": "pending",
+    "commission": "pending",
+    "min_commission": "pending",
+    "spread": "pending",
+    "slippage": "pending",
+    "tax": "pending",
+    "management_fee": "pending"
+  },
   "target_weight": 1.0,
   "target_value": null,
   "orders": [
-    {"side": "BUY", "qty": 100, "price_assumption": 0.0, "reason": "..."}
+    {"side": "BUY", "qty": 100, "price_assumption": null, "reason": "..."}
   ],
   "model_fills": [],
   "paper_fills": [],
   "positions": {"510300": 0},
   "cash": null,
   "nav": null,
-  "valuation_price": 0.0,
+  "valuation_price": null,
   "costs": {
-    "commission": 0.0,
-    "min_commission": 0.0,
-    "spread": 0.0,
-    "slippage": 0.0,
-    "tax": 0.0,
-    "management_fee": 0.0
+    "commission": null,
+    "min_commission": null,
+    "spread": null,
+    "slippage": null,
+    "tax": null,
+    "management_fee": null
   },
   "data_quality": {
     "missing": false,
@@ -665,7 +684,9 @@ Phase 1 记录全部九格；不增、不减、不替换、不按表现筛选。
 }
 ```
 
-> `null` 表示金额未定；schema 不预设每格 50,000 元。P-04 决定“每格独立资金”还是“九格共享总资金”后，再填入实际值；`capital_scope` 记录该口径。
+> `0` 表示已确认实际为零；`null` 表示未知、未发生、不适用或尚未确定。`null_status` 逐字段记录 `null` 的原因（`pending` / `pending_P04` / `not_occurred` / `not_applicable`）；最终归档记录不得用 `0` 冒充未知，也不得让 `null` 无状态地留在最终记录中。
+>
+> schema 不预设每格 50,000 元。P-04 决定“每格独立资金”还是“九格共享总资金”后，再填入实际值；`capital_scope` 记录该口径。
 
 字段可以扩展，但不能缺少对账、复现、防篡改所需的最小集。
 
