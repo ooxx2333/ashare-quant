@@ -96,6 +96,8 @@ C:\Users\123\.dsh\sessions\--C-Users-123-Documents-deepseek-harness-default-work
 
 本轮**未执行**代码测试（文档任务）；只做了文档链接/路径/事实核对。任何“测试通过”的说法都不适用于本轮。
 
+首个文档提交：`06fa71a6061126cc347bca9be3f4a48d9a290115`（六份文档）；授权状态更新提交见分支 HEAD。
+
 ---
 
 ## 6. 建议的下一步
@@ -109,6 +111,6 @@ C:\Users\123\.dsh\sessions\--C-Users-123-Documents-deepseek-harness-default-work
 
 ## 7. 授权状态
 
-- 本轮授权：A-001（只读恢复 + 五份文档 + 本报告 + 本分支提交推送），进行中；完成后状态改为已完成。
+- 本轮授权：A-001（只读恢复 + 五份文档 + 本报告 + 本分支提交推送）**已完成（2026-12-06）**；首个文档提交 `06fa71a`，授权状态更新见分支 HEAD。
 - 未授权：合并、改 master、实盘、安装 Agent 服务、修改 V1 封存文件、写 `paper_track.py`、跑实验。
 - 推送后**暂停**，等待 ChatGPT 独立审查。

@@ -90,7 +90,7 @@
 | D-024 | 合并顺序：先 `fix/p0-4-backtest-integrity`，再 `docs/github-first-workflow`；不 rebase、不重编号；只解决 `DECISIONS.md` 冲突 | 已决定；**未授权执行** | 2026-12-05 | 【历史】 | 合并是单独授权事项 |
 | D-025 | 每轮审查先锁定远端 HEAD 与完整 commit hash；静态审查不得说成运行了测试；未执行的测试必须标记未执行 | 已决定 | 2026-11-30 起 | ADR-014；【本轮】 | 交付模板见 AGENT-WORKFLOW |
 | D-026 | 多 Agent 方向：保留 DSH 为主协调，逐步引入 Research Analyst 与 Independent Auditor；默认只读 | 已决定（方向）；落地方式本轮调查 | 2026-12-06 | 【本轮】 | **未授权安装任何 Agent 服务/自定义 preset** |
-| D-027 | 本轮只读历史/GitHub，只写五份管理文档 + 本轮报告，在独立分支提交推送；禁止改 `quant/`、`data/`、`tests/`、V1 封存文件、PROTOCOL-V2、paper_track、master；禁止合并、禁止跑实验 | 已授权（进行中） | 2026-12-06 | 【本轮】 | 交付后暂停等审查 |
+| D-027 | 本轮只读历史/GitHub，只写五份管理文档 + 本轮报告，在独立分支提交推送；禁止改 `quant/`、`data/`、`tests/`、V1 封存文件、PROTOCOL-V2、paper_track、master；禁止合并、禁止跑实验 | 已完成（2026-12-06） | 2026-12-06 | 【本轮】 | 交付后暂停等审查 |
 | D-028 | 写作与沟通规范：中文、先问题后实现、解释符号、区分证据层级、不堆术语、不一次抛大量决策 | 已决定 | 2026-12-06 | 【本轮】 | 见 WRITING-STANDARDS |
 | D-029 | 研究结论必须区分：收益为正 / 跑赢基准 / 统计显著 / 经济有意义 / 可实盘执行 | 已决定 | 2026-12-06 | 【本轮】 | 五层证据阶梯，见 WRITING-STANDARDS |
 
@@ -107,7 +107,7 @@
 
 | 授权 | 范围 | 状态 | 依据 |
 |---|---|---|---|
-| A-001 本轮管理文档 | 只读历史/GitHub；写 `docs/PROJECT-CONTEXT.md`、`DECISION-REGISTER.md`、`AGENT-ARCHITECTURE.md`、`AGENT-WORKFLOW.md`、`WRITING-STANDARDS.md`、`ROUND-REPORT-2026-12-06.md`；在 `docs/project-context-and-agent-workflow` 分支提交并推送 | **Active（执行中）** | 【本轮】 |
+| A-001 本轮管理文档 | 只读历史/GitHub；写 `docs/PROJECT-CONTEXT.md`、`DECISION-REGISTER.md`、`AGENT-ARCHITECTURE.md`、`AGENT-WORKFLOW.md`、`WRITING-STANDARDS.md`、`ROUND-REPORT-2026-12-06.md`；在 `docs/project-context-and-agent-workflow` 分支提交并推送 | **Used（2026-12-06 已完成；首个 commit `06fa71a`）** | 【本轮】 |
 | A-002 V2 协议设计稿 | 只写 `research/PROTOCOL-V2.md`；不写实现、不跑跟踪 | **Used（`c80dc45` 已完成）** | 【历史】#24 |
 | A-003 V1 实验执行 | 按冻结协议跑 27 格，产出 CSV/HTML/RESULTS | **Used（`dc74e30` 已完成）** | 【历史】#22 |
 | A-004 P0-4 修复 | 限定 R1–R8，在 `fix/p0-4-backtest-integrity` 分支 | **Used（`9d9981b` 已封存）** | 【历史】 |
@@ -169,7 +169,7 @@
 ## 7. 本轮新增记录（2026-12-06）
 
 - D-026：多 Agent 方向确认；落地调查完成，结论见 [AGENT-ARCHITECTURE.md](AGENT-ARCHITECTURE.md)。**未安装任何服务。**
-- D-027：本轮文档任务授权（Active）。
+- D-027：本轮文档任务授权，已完成（首个 commit `06fa71a`）。
 - D-028/D-029：写作与证据分层规范。
 - 新增待决：Q-003（V2 批准/T0）、Q-004（合并授权）、Q-006（Agent preset）。
 
