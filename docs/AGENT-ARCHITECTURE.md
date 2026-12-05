@@ -28,7 +28,7 @@
    - `node_modules/@deepseek-ai/dsh-agent-preset/README.md`
    - `node_modules/@deepseek-ai/dsh-web-app/presets/standard.patch.yml`
 2. 读当前 `subagent` 工具的 schema（本会话实际可用字段）。
-3. 做了一次**只读探针**：用 `subagent` 启动一个一次性子 Agent，要求它报告工作目录、git 根、是否能看见父会话“暗号”、可见工具、能否读取 `C:\Users\123\.dsh`，并声明不得写文件。
+3. 做了一次**只读探针**：用 `subagent` 启动一个一次性子 Agent，要求它报告工作目录、git 根、是否能看见父会话“暗号”、可见工具、能否读取 DSH 家目录，并声明不得写文件。
 4. 对照系统提示中的并发编辑警告：多个写者共享同一文件系统时，覆盖不会触发冲突检测，整合者必须审查最终 diff 并重跑测试。
 
 > 证据限制：探针只验证了“这一次、这个 profile、这个权限模式”；没有验证自定义 preset（因为未安装），也没有做恶意子 Agent 的写破坏测试（不做破坏性测试）。
@@ -42,8 +42,8 @@
 | 独立上下文 | `subagent` 子会话“does not see this conversation”；首轮只拿到任务提示 | 包文档 + 探针：子 Agent 明确回答“不能看到父会话/暗号” |
 | 继承上下文 | `subagent_fork` 会继承父会话已完成的轮次 | 工具文档 |
 | 会话持久化 | 本地子 Agent 有 durable session；完成后仍可 `send_message` 继续；可被父 Agent 恢复 | `dsh-subagent` README |
-| 工作目录 | `cwd` 只设置**初始**目录；不是 chroot，也不是独立检出 | 工具 schema + 探针（子 Agent 与父 Agent 同为 `C:\Users\123\Desktop\ashare-quant`） |
-| 文件系统权限 | 子 Agent “keeps its parent's origin metadata and permission roots”；探针确认同为 `danger-full-access`，可读 `C:\Users\123\.dsh` | README + 探针 |
+| 工作目录 | `cwd` 只设置**初始**目录；不是 chroot，也不是独立检出 | 工具 schema + 探针（子 Agent 与父 Agent 使用同一仓库目录） |
+| 文件系统权限 | 子 Agent “keeps its parent's origin metadata and permission roots”；探针确认同为 `danger-full-access`，可读 DSH 家目录 | README + 探针 |
 | 只读强制 | 无。标准工具集同时含 `read`、`write`、`edit`、`pwsh`；`pwsh` 可写文件 | 探针列出的工具清单 |
 | 工具集裁剪 | 可通过 agent preset 配置；但需要安装/修改 bundle，且当前 `subagent` schema 没有暴露 `agent_preset` 字段 | `dsh-agent-preset` README + 当前 schema |
 | 预置 preset | `standard`、`ptc`、`minimal`、`cordis` | `dsh-web-app/presets/` |
@@ -56,10 +56,10 @@
 
 ### 2.1 探针原始结论（摘要）
 
-- 子 Agent 的 cwd 与 git 根：`C:\Users\123\Desktop\ashare-quant`，分支 `master`。
+- 子 Agent 的 cwd 与 git 根：与父 Agent 相同的仓库目录，分支 `master`。
 - 能否看到父会话：**不能**；它只有本次委派提示与工具定义。
 - 可见工具：包含 `edit`、`write`、`pwsh`、`plugin_manager`、`subagent`、`workflow` 等完整标准集。
-- 能否读 `C:\Users\123\.dsh`：**能**。
+- 能否读 DSH 家目录：**能**。
 - 文件策略：`danger-full-access`；深度 1，不能再派子 Agent。
 
 > 注意：探针自己把“工作区沿用父目录”说成“工作区独立”，这是错的。**同一目录、同一权限根 = 不独立**。本文以权限事实为准。

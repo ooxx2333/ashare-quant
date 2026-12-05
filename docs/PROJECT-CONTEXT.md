@@ -39,11 +39,10 @@
 
 ### 2.1 实际做了什么
 
-上一工作区的会话 ID 为 `session-9ea7c92b-e4e2-4787-ab15-21ec487cf79c`。本工作区初始为空；通过 DSH 本地会话存储找到了原始记录：
+上一工作区的会话 ID 与本地存储路径不在公开文档中展开。本工作区初始为空；通过 DSH 本地会话存储找到了原始记录：
 
 ```
-C:\Users\123\.dsh\sessions\--C-Users-123-Documents-deepseek-harness-default-workspace--\
-  session-9ea7c92b-e4e2-4787-ab15-21ec487cf79c\session.v4.jsonl.zstd
+DSH 本地会话存储（具体路径、文件名与会话 ID 已隐去）
 ```
 
 该文件为 **4,626 个 zstd 帧拼接**（5,778,647 字节），不是单一 zstd 流；用 DSH 自带 Node 24 的 `zlib.zstdDecompressSync` 逐帧解压，得到 18,992,258 字节的 JSONL，再提取出：
@@ -52,7 +51,7 @@ C:\Users\123\.dsh\sessions\--C-Users-123-Documents-deepseek-harness-default-work
 - 43 条助手最终文本；
 - 1,049 次工具调用。
 
-旧工作目录 `C:\Users\123\Documents\deepseek-harness\default-workspace` **仍然存在**。其下的克隆 `default-workspace\ashare-quant` 当前干净停在 `research/protocol-v2`（`c80dc45`），本地分支与远端一致，`git stash` 为空；本轮只读核对了它的 git 状态，没有用它执行任务。新工作区仍选择在 `C:\Users\123\Desktop\ashare-quant` 重新 clone，目的是不依赖旧环境，并让新工作区有独立、可核验的起点。
+旧工作目录**仍然存在**（具体路径不在公开文档中展开）。其下的 `ashare-quant` 克隆当前干净停在 `research/protocol-v2`（`c80dc45`），本地分支与远端一致，`git stash` 为空；本轮只读核对了它的 git 状态，没有用它执行任务。新工作区仍选择在另一个目录重新 clone，目的是不依赖旧环境，并让新工作区有独立、可核验的起点。
 
 ### 2.2 恢复出了什么
 
@@ -66,7 +65,7 @@ C:\Users\123\.dsh\sessions\--C-Users-123-Documents-deepseek-harness-default-work
 
 ### 2.3 恢复不了、不能假装恢复、也不能直接复用的
 
-1. **旧工作区的实际文件仍在原路径**（`C:\Users\123\Documents\deepseek-harness\default-workspace\ashare-quant`），但本仓库是重新 clone 的；本轮只把它当作交叉核对来源，没有在其中执行或修改任何东西。
+1. **旧工作区的实际文件仍在原路径**（具体路径已隐去），但本仓库是重新 clone 的；本轮只把它当作交叉核对来源，没有在其中执行或修改任何东西。
 2. 会话记录能恢复“说过什么”，不能恢复“没说的意图”。本文所有推断都标注为推断。
 3. 旧会话中的 DSH 消息引用编号（mNNNNN）在新会话中不可复用；本文只引用日期与内容，不伪造旧引用编号。
 4. 项目声明的 162 个测试（P0 验收 63 + pytest 99）是否在旧环境全部通过，来自历史文档与旧会话的**声明**；本轮没有重跑，不能当作本轮已执行。
