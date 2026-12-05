@@ -1,4 +1,4 @@
-# 问题台账
+﻿# 问题台账
 
 三级：**S**（严重，会让结论反向，必须先修）· **M**（一般，影响精度但不改结论）· **V**（优化项， backlog）。
 每条都要写「证据」——说不清怎么发现的，就不算问题。完整描述见 [AUDIT.md](AUDIT.md)。
@@ -47,7 +47,7 @@
 | 编号 | 问题 | 证据 | 状态 | 修复 |
 |---|---|---|---|---|
 | R3.2 | 校验失败仍留下「已通过」缓存，catch 掉异常后二次 `engine.run()` 直接放行 | `validate_panel()` 先写 `_validation_done=True` 再抛 `PanelValidationError`；`_ensure_valid()` 只看 done+指纹 | ✅ 已关闭 | 仅 `blocking == []` 才写 `_validation_done/_validation_ok`；失败置 False + `_validation_failure`；`_ensure_valid` 要求「上次成功」且「指纹一致」；`tests/test_p042_gate.py` 5 项（含捕获后重跑仍抛、`raise_on_blocking=False` 不开绿灯、校验后篡改重校验） |
-| R7.2 | 全部参数组合失败的折被 `continue` 掉：不进失败汇总，且上一折参数会静默延续进这一年 | `_plan()` 里 `if params is None: continue` | ✅ 已关闭 | 失败折保留在 `plan`（参数空、该年目标权重 0）；`optimization_mode` 三态（`optimized`/`external_params`/`optimization_failed`）；外部参数计数记 `None`（显示「—」）不再冒充 0 失败；`tests/test_p042_failures.py` 5 项 |
+| R7.2 | 全部参数组合失败的折被 `continue` 掉：不进失败汇总，且上一折参数会静默延续进这一年 | `_plan()` 里 `if params is None: continue` | ✅ 已关闭 | 失败折保留在 `plan`（参数空、该年目标权重 0）；`optimization_mode` 三态（`optimized`/`external_params`/`optimization_failed`）；外部参数计数记 `None`（显示「—」）不再冒充 0 失败；`tests/test_p042_failures.py` 5 项。证据边界：**已修复并通过针对性测试，但尚未被真实数据触发**（生产数据失败组合为 0） |
 | R8.2 | 年化换手与年化收益口径不一致 | `turnover_ratio()` 用 `len(equity)/252`，`perf()` 用 `len(r)/252` | ✅ 已关闭 | 统一 `max(len(equity.dropna()) - 1, 0) / 252`；`tests/test_p042_turnover.py` 3 项（253 点=1 年、短序列与 CAGR 同口径、21 点不算多一天） |
 
 
@@ -55,7 +55,7 @@
 
 | 编号 | 问题 | 证据 | 状态 | 修复 |
 |---|---|---|---|---|
-| R7.3 | 失败折虽然留在 `plan` 里，但目标权重时间轴仍 `continue`：上一折把旧权重写到 `sig_start = idx[i0-1]`（失败折首日前一交易日），`engine` 的 `shift(1)` 让失败折**第一个交易日开盘继续按旧参数建/持仓** | `walk_forward()` 目标循环里 `if p["params"] is None: continue` | ✅ 已关闭 | 失败折分支改为 `target.loc[sig_start, :] = 0.0` 后再 `continue`——边界日（失败折首日前一交易日）收盘即产生零目标，于是失败折首日开盘按 T+1 清仓；不强行清仓，成交仍受 T+1/涨跌停/成交量/整手/费用约束；上一折自身测试期内的历史成交不变。`tests/test_p043_boundary.py` 4 项（边界日仍持仓、首日有 SELL 且收盘零仓、首日成交量 0.5 手卖不掉则后续继续清仓、失败折之后成功折恢复建仓且参数切换正常） |
+| R7.3 | 失败折虽然留在 `plan` 里，但目标权重时间轴仍 `continue`：上一折把旧权重写到 `sig_start = idx[i0-1]`（失败折首日前一交易日），`engine` 的 `shift(1)` 让失败折**第一个交易日开盘继续按旧参数建/持仓** | `walk_forward()` 目标循环里 `if p["params"] is None: continue` | ✅ 已关闭 | 失败折分支改为 `target.loc[sig_start, :] = 0.0` 后再 `continue`——边界日（失败折首日前一交易日）收盘即产生零目标，于是失败折首日开盘按 T+1 清仓；不强行清仓，成交仍受 T+1/涨跌停/成交量/整手/费用约束；上一折自身测试期内的历史成交不变。`tests/test_p043_boundary.py` 4 项（边界日仍持仓、首日有 SELL 且收盘零仓、首日成交量 0.5 手卖不掉则后续继续清仓、失败折之后成功折恢复建仓且参数切换正常）。证据边界：**已修复并通过针对性测试，但尚未被真实数据触发** |
 
 
 ## M 级（未修，不影响当前结论）
